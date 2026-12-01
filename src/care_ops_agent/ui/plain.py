@@ -29,9 +29,30 @@ def gloss_text(text: str) -> str:
     return updated
 
 
-def visitor_unavailable(system: str) -> str:
+def visitor_unavailable(system: str, done: str = "created") -> str:
     """What a visitor sees when a system is not connected. No secret names."""
-    return f"{system} isn't connected in this demo, so no task was created."
+    return f"{system} isn't connected in this demo, so no task was {done}."
+
+
+def visitor_connections_note() -> str:
+    return (
+        "Asana, Salesforce, and Tableau Public aren't fully connected in this demo. "
+        "Nothing was synced."
+    )
+
+
+def tableau_unlinked_message() -> str:
+    return (
+        "A Tableau Public chart is not linked in this demo. "
+        "When the owner adds a public Tableau link, it opens here."
+    )
+
+
+def owner_setup_caption() -> str:
+    return (
+        "This sign-in is for the owner. Setup steps are in the repository README. "
+        "Secret names are not listed on this page."
+    )
 
 
 def visitor_count_note(measure_id: str) -> str:

@@ -12,7 +12,19 @@ import pytest
 psycopg = pytest.importorskip("psycopg")
 
 ROOT = Path(__file__).resolve().parents[1]
-_FORBIDDEN = ("/home/", "/opt/", "/usr/", "/tmp/", "/var/", "/agent/", "/workspace/", "site-packages")
+_FORBIDDEN = (
+    "/home/",
+    "/opt/",
+    "/usr/",
+    "/tmp/",
+    "/var/",
+    "/agent/",
+    "/workspace/",
+    "site-packages",
+    "ASANA_",
+    "SF_",
+    "TABLEAU_PUBLIC_URL",
+)
 
 
 def _dsn() -> str:

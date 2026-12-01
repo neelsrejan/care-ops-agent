@@ -1,0 +1,58 @@
+"""Resolve checks every system before it closes the first task."""
+
+from streamlit.testing.v1 import AppTest
+
+
+def test_resolve_does_not_close_asana_when_salesforce_is_missing(monkeypatch, tmp_path):
+    monkeypatch.setenv("CARE_OPS_OUT", str(tmp_path))
+    monkeypatch.setenv("ASANA_BACKEND", "live")
+    monkeypatch.setenv("ASANA_ACCESS_TOKEN", "tok")
+    monkeypatch.setenv("ASANA_WORKSPACE_GID", "ws")
+    monkeypatch.delenv("SALESFORCE_BACKEND", raising=False)
+    calls = []
+
+    def page() -> None:
+        import streamlit as st
+        import streamlit_app as app
+
+        class Fake:
+            def get_task(self, key):
+                calls.append(f"get_task {key}")
+                return {"name": "[v:abc123] Diabetes"}
+
+            def complete_task(self, key):
+                calls.append(f"complete_task {key}")
+                return {"gid": key}
+
+        app._asana_client = lambda: Fake()
+        app._load_view = lambda: (
+            {
+                "note": {"text": "Numeric note.", "fidelity": {"ok": True}, "backend": "deterministic"},
+                "rows": [],
+                "summary": {},
+                "definition": {"measure_label": "Diabetes"},
+                "source": {},
+            },
+            None,
+        )
+        st.session_state.visit_id = "abc123"
+        app._init_state()
+        st.session_state.week = 4
+        st.session_state.shown_week = 4
+        if not st.session_state.opened:
+            st.session_state.opened = [
+                {"system": "asana", "key": "T1", "name": "[v:abc123] Diabetes", "session_id": "abc123"},
+                {"system": "salesforce", "key": "S1", "name": "[v:abc123] Diabetes", "session_id": "abc123"},
+            ]
+        app._render_weeks()
+
+    app = AppTest.from_function(page, default_timeout=30).run()
+    assert not app.exception
+    next(item for item in app.button if item.label == "Resolve this visit").click()
+    app = app.run()
+    assert not app.exception
+    shown = " ".join(item.value for item in app.info)
+    assert "no task was closed" in shown
+    assert calls == []
+    assert app.session_state["finished"] is False
+    assert [row["key"] for row in app.session_state["opened"]] == ["T1", "S1"]

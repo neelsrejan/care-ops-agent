@@ -135,7 +135,16 @@ def test_filter_keeps_gap_order_and_the_chart_is_the_top_slice():
 
 def test_visitor_copy_hides_field_codes_and_secret_names():
     from care_ops_agent.export.sheet import table_xlsx
-    from care_ops_agent.ui.plain import chart_label, closed_sentence, column_titles, visitor_count_note, visitor_unavailable
+    from care_ops_agent.ui.plain import (
+        chart_label,
+        closed_sentence,
+        column_titles,
+        owner_setup_caption,
+        tableau_unlinked_message,
+        visitor_connections_note,
+        visitor_count_note,
+        visitor_unavailable,
+    )
     from openpyxl import load_workbook
     from io import BytesIO
 
@@ -144,7 +153,19 @@ def test_visitor_copy_hides_field_codes_and_secret_names():
     assert "T7_" not in note
     assert "published_percent" not in note
     unavailable = visitor_unavailable("Salesforce")
-    assert "SF_" not in unavailable
+    closed = visitor_unavailable("Asana", done="closed")
+    assert closed == "Asana isn't connected in this demo, so no task was closed."
+    fresh = (
+        unavailable,
+        closed,
+        visitor_unavailable("Salesforce", done="closed"),
+        visitor_connections_note(),
+        tableau_unlinked_message(),
+        owner_setup_caption(),
+    )
+    for text in fresh:
+        for needle in ("ASANA_", "SF_", "TABLEAU_PUBLIC_URL", "token", "published"):
+            assert needle not in text
     assert "Nothing was created" not in unavailable
     titles = column_titles("hrsa_uds", "diabetes_poor_control")
     assert titles["rate_percent"] == "Rate (%)"

@@ -20,7 +20,7 @@ import streamlit as st
 
 from care_ops_agent.public import catalog
 from care_ops_agent.public.dsn import HostedDatabaseRequired, public_text, require_hosted_dsn
-from care_ops_agent.public.integrations import credential_gaps, credential_message, live_status
+from care_ops_agent.public.integrations import credential_gaps, live_status
 from care_ops_agent.public.query import build_view
 from care_ops_agent.public.secrets import SECRET_NAMES, apply_secret_values
 from care_ops_agent.act import (
@@ -37,7 +37,10 @@ from care_ops_agent.ui.plain import (
     closed_sentence,
     column_titles,
     gloss_text,
+    owner_setup_caption,
     safe_prose,
+    tableau_unlinked_message,
+    visitor_connections_note,
     visitor_count_note,
     visitor_unavailable,
 )
@@ -332,7 +335,12 @@ def _render_chart(rows: list[dict]) -> None:
                 axis=axis,
             ),
             y=alt.Y("label:N", sort="-x", title=None, axis=axis),
-            tooltip=["name", "state", "rate_percent", "gap_pp"],
+            tooltip=[
+                alt.Tooltip("name:N", title="Name"),
+                alt.Tooltip("state:N", title="State"),
+                alt.Tooltip("rate_percent:Q", title="Rate (%)"),
+                alt.Tooltip("gap_pp:Q", title="Gap vs comparator (points)"),
+            ],
         )
         .properties(height=max(240, 56 * len(frame)))
     )
@@ -365,7 +373,7 @@ def _render_connections() -> None:
     )
     gaps = credential_gaps()
     if gaps:
-        st.error(public_text(credential_message(gaps)))
+        st.error(visitor_connections_note())
     for row in _probes(_integration_fingerprint(), str(st.session_state.get("visit_id") or "")):
         if row["ok"]:
             st.success(public_text(row["summary"]))
@@ -726,18 +734,17 @@ def _resolve() -> str:
     records = _opened()
     if not records:
         return "This visit has not opened a record yet."
+    # Check every system first. A later miss must not close the earlier task
+    # and then say that nothing was closed.
+    if any(record.system == "asana" for record in records) and not asana_ready():
+        return visitor_unavailable("Asana", done="closed")
+    if any(record.system != "asana" for record in records) and not salesforce_ready():
+        return visitor_unavailable("Salesforce", done="closed")
     visit = _visit()
     ledger = _ledger()
     closed: list[str] = []
     for record in records:
-        if record.system == "asana":
-            if not asana_ready():
-                return visitor_unavailable("Asana")
-            client = _asana_client()
-        else:
-            if not salesforce_ready():
-                return visitor_unavailable("Salesforce")
-            client = _salesforce_client()
+        client = _asana_client() if record.system == "asana" else _salesforce_client()
         close_one(record, visit, ledger, client, resolve=True)
         closed.append(record.system)
     st.session_state.opened = []
@@ -798,15 +805,11 @@ def _render_week_body(week: int, view: dict) -> None:
     if tableau.startswith("https://public.tableau.com/"):
         st.link_button("Open the Tableau Public chart", tableau)
     else:
-        st.subheader("Public chart")
-        st.write(
-            "The chart for this review is published on Tableau Public. "
-            "It is not connected in this demo."
-        )
-        st.link_button("Open the Academy", "https://neelsrejan.github.io/care-ops-agent/")
+        st.write(tableau_unlinked_message())
     _render_note(view)
     _run_action("Resolve this visit", "resolve", _resolve)
-    _show_note("resolve")
+    if not st.session_state.finished:
+        _show_note("resolve")
     if st.button("Finish the story", type="primary", key="finish-story"):
         st.session_state.finished = True
         if not st.session_state.closed_summary:
@@ -866,13 +869,7 @@ def _render_weeks() -> None:
         st.session_state.week = week + 1
         st.rerun()
     with st.expander("Owner sign-in"):
-        st.caption(
-            "Secret names for the owner live here and in the repository README. "
-            "Asana uses ASANA_BACKEND, ASANA_ACCESS_TOKEN, ASANA_WORKSPACE_GID, "
-            "ASANA_SEED_GIDS, and ASANA_OWNER_PASSCODE. "
-            "Salesforce uses SALESFORCE_BACKEND and the SF_ login names, plus SF_SEED_IDS. "
-            "Tableau Public uses TABLEAU_PUBLIC_URL."
-        )
+        st.caption(owner_setup_caption())
         typed = st.text_input("Owner passcode", type="password", key="owner_passcode")
         if st.button("Mark this visit as the owner", key="owner-mark"):
             st.session_state.owner = passcode_matches(typed, os.environ.get("ASANA_OWNER_PASSCODE", ""))

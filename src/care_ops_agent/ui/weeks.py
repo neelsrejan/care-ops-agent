@@ -24,7 +24,7 @@ WEEKS: tuple[Week, ...] = (
         "Show me the gaps",
         "Next: Diagnose",
         (
-            ("Comparator", "The national rate this page compares every row with."),
+            ("National rate", "The country-wide rate this page compares every row with."),
             ("Gap", "How many percentage points worse a row is than that national rate."),
             ("Health center", "A clinic that reports counts to HRSA. The page uses those published counts."),
         ),

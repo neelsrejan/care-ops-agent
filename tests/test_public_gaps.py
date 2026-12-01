@@ -98,6 +98,34 @@ def test_cms_fixture_keeps_real_h0028_percents():
     assert "too small" in small["status"]
 
 
+def test_visitor_note_names_health_centers_and_the_national_rate():
+    from care_ops_agent.public.query import _CAVEAT
+
+    result = care_gaps(
+        [{"entity_id": "x", "entity_name": "Center", "numerator": 10, "denominator": 40}],
+        direction="lower_better",
+        mode="counts",
+    )
+    note = public_note(result, {
+        "source_label": "HRSA UDS health centers",
+        "measure_label": "Diabetes poor glycemic status (>9% or missing)",
+        "measure_id": "diabetes_poor_control",
+        "caveat": _CAVEAT["hrsa_uds"],
+        "year": 2025,
+    })
+    text = note["text"]
+    assert note["fidelity"]["ok"]
+    assert "health centers have a rate" in text
+    assert "The national rate is" in text
+    assert "Poor-control patients:" in text
+    assert "diabetes patients" in text
+    assert "Total patients with poor control" not in text
+    assert "entities" not in text
+    assert "comparator" not in text.lower()
+    assert "pooled count" not in text
+    assert "fractional numerator" not in text
+
+
 def test_fractional_numerator_is_rounded_in_the_note():
     result = care_gaps(
         [{"entity_id": "x", "entity_name": "Center", "numerator": 10.2, "denominator": 40}],

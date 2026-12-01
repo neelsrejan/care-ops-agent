@@ -71,14 +71,35 @@ class OfflineAsanaClient:
 
 
 class LiveAsanaClient:
-    """Thin REST wrapper. Constructed only when a token is present. Not used by default."""
+    """Thin REST wrapper. Constructed only when a token is present. Not used by default.
 
-    def __init__(self, token: str, workspace_gid: str, base: str = ASANA_API):
+    ``transport.send(method, url, headers, json, params)`` replaces httpx in tests.
+    """
+
+    def __init__(self, token: str, workspace_gid: str, base: str = ASANA_API, transport: Any = None):
         if not token or not workspace_gid:
             raise AsanaNotConfigured("ASANA_ACCESS_TOKEN and ASANA_WORKSPACE_GID are both required")
         self._token = token
         self.workspace_gid = workspace_gid
         self.base = base.rstrip("/")
+        self.transport = transport
+
+    def _send(self, method: str, path: str, *, json: dict | None = None, params: dict | None = None) -> dict:
+        url = f"{self.base}{path}"
+        headers = self._headers()
+        if self.transport is not None:
+            body = self.transport.send(method, url, headers=headers, json=json, params=params)
+            if body.get("errors"):
+                raise AsanaNotConfigured("Asana refused the request.")
+            return body
+        import httpx
+
+        try:
+            response = httpx.request(method, url, headers=headers, json=json, params=params, timeout=20.0)
+            response.raise_for_status()
+        except Exception as exc:
+            raise AsanaNotConfigured("Asana did not respond. Nothing was changed.") from exc
+        return response.json()
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}
@@ -126,12 +147,10 @@ class LiveAsanaClient:
     def list_tasks(self, project_gid: str) -> list[dict[str, Any]]:
         return self._paginate(
             f"/projects/{project_gid}/tasks",
-            {"opt_fields": "name,completed,permalink_url", "limit": 100},
+            {"opt_fields": "name,completed,permalink_url,created_at", "limit": 100},
         )
 
     def create_task(self, task: dict[str, Any]) -> dict[str, Any]:
-        import httpx
-
         payload: dict[str, Any] = {
             "name": task["name"],
             "workspace": self.workspace_gid,
@@ -141,14 +160,14 @@ class LiveAsanaClient:
             payload["due_on"] = task["due_on"]
         if task.get("project_gid"):
             payload["projects"] = [task["project_gid"]]
-        response = httpx.post(
-            f"{self.base}/tasks",
-            headers=self._headers(),
-            json={"data": payload},
-            timeout=30.0,
-        )
-        response.raise_for_status()
-        return response.json()["data"]
+        return self._send("POST", "/tasks", json={"data": payload})["data"]
+
+    def complete_task(self, gid: str) -> dict[str, Any]:
+        return self._send("PUT", f"/tasks/{gid}", json={"data": {"completed": True}})["data"]
+
+    def get_task(self, gid: str) -> dict[str, Any]:
+        body = self._send("GET", f"/tasks/{gid}", params={"opt_fields": "name,completed"})
+        return body.get("data") or {}
 
 
 def asana_client_from_env(folder: Path) -> OfflineAsanaClient | LiveAsanaClient:
@@ -201,8 +220,12 @@ def seed_plan(client: Any, tasks: list[dict[str, Any]], name: str = PROJECT_NAME
     }
 
 
-def read_plan(client: Any, name: str = PROJECT_NAME) -> dict[str, Any]:
-    """Read the seeded project. Does not create a project or a task."""
+def read_plan(client: Any, name: str = PROJECT_NAME, visit_id: str = "") -> dict[str, Any]:
+    """Read the seeded project. Does not create a project or a task.
+
+    Tasks named for another visit are left out. Seed tasks have no visit prefix
+    and stay visible.
+    """
     project = client.find_project(name)
     if project is None:
         return {
@@ -217,7 +240,15 @@ def read_plan(client: Any, name: str = PROJECT_NAME) -> dict[str, Any]:
             "open_count": 0,
             "complete_count": 0,
         }
-    tasks = client.list_tasks(project["gid"])
+    from care_ops_agent.visits import clean_visit_id, session_of_name
+
+    mine = clean_visit_id(visit_id)
+    tasks = []
+    for task in client.list_tasks(project["gid"]):
+        owner = session_of_name(str(task.get("name") or ""))
+        if owner and owner != mine:
+            continue
+        tasks.append(task)
     complete = sum(1 for task in tasks if task.get("completed"))
     open_count = len(tasks) - complete
     return {

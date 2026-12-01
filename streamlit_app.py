@@ -24,6 +24,18 @@ from care_ops_agent.public.integrations import credential_gaps, credential_messa
 from care_ops_agent.public.parse import HRSA_PERCENT_NOTES
 from care_ops_agent.public.query import build_view
 from care_ops_agent.public.secrets import SECRET_NAMES, apply_secret_values
+from care_ops_agent.act import (
+    asana_ready,
+    close_one,
+    open_asana,
+    open_salesforce,
+    salesforce_ready,
+    seed_keys,
+)
+from care_ops_agent.export.sheet import table_xlsx
+from care_ops_agent.ui.plain import gloss_text, safe_prose
+from care_ops_agent.ui.weeks import WEEKS
+from care_ops_agent.visits import Ledger, Tracked, Visit, VisitError, not_configured_message, passcode_matches
 from care_ops_agent.public.walkthrough import (
     BANNER,
     CHART_LIMIT,
@@ -73,9 +85,9 @@ def _integration_fingerprint() -> str:
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def _probes(fingerprint: str) -> list[dict]:
+def _probes(fingerprint: str, visit_id: str) -> list[dict]:
     del fingerprint
-    return live_status()
+    return live_status(visit_id=visit_id)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -115,6 +127,21 @@ def _init_state() -> None:
     st.session_state.setdefault("slice_state", "All")
     st.session_state.setdefault("slice_search", "")
     st.session_state.setdefault("free_explore", False)
+    st.session_state.setdefault("week", 1)
+    st.session_state.setdefault("shown_week", 0)
+    st.session_state.setdefault("banner", "")
+    st.session_state.setdefault("banner_week", 0)
+    st.session_state.setdefault("busy", False)
+    st.session_state.setdefault("visit_id", "")
+    st.session_state.setdefault("owner", False)
+    st.session_state.setdefault("opened", [])
+    st.session_state.setdefault("ledger_session", 0)
+    st.session_state.setdefault("ledger_day", 0)
+    if not str(st.session_state.visit_id).strip():
+        import uuid
+
+        st.session_state.visit_id = uuid.uuid4().hex
+    st.session_state.visit_id = str(st.session_state.visit_id).strip()
     if st.session_state.pop("explore_request", False):
         st.session_state.free_explore = True
     step = int(st.session_state.step)
@@ -199,6 +226,8 @@ def _banner() -> None:
             white-space: normal;
           }
           .banner-mark { display: none; }
+          [data-testid="stCaptionContainer"] p { color: #1F2937; font-size: 1.05rem; }
+          .block-container p { font-size: 1.1rem; line-height: 1.5; }
         </style>
         """,
         unsafe_allow_html=True,
@@ -316,12 +345,12 @@ def _render_connections() -> None:
     st.subheader("Required connections")
     st.caption(
         "Asana holds the work plan, Salesforce holds the org, and Tableau Public holds the viz. "
-        "This page only reads them. It does not create tasks."
+        "Week 3 can add one task for this visit. This list shows the owner plan and this visit's tasks."
     )
     gaps = credential_gaps()
     if gaps:
         st.error(public_text(credential_message(gaps)))
-    for row in _probes(_integration_fingerprint()):
+    for row in _probes(_integration_fingerprint(), str(st.session_state.get("visit_id") or "")):
         if row["ok"]:
             st.success(public_text(row["summary"]))
             if row.get("url"):
@@ -526,6 +555,261 @@ def _render_explore() -> None:
     _render_source(view)
 
 
+def _visit() -> Visit:
+    return Visit(str(st.session_state.visit_id), owner=bool(st.session_state.owner))
+
+
+def _day_ledger_file():
+    from care_ops_agent.config import load_settings
+    from care_ops_agent.visits import day_ledger_path
+
+    return day_ledger_path(load_settings().out_dir)
+
+
+def _ledger() -> Ledger:
+    from care_ops_agent.visits import read_day_creates, utc_today
+
+    return Ledger(
+        int(st.session_state.ledger_session),
+        read_day_creates(_day_ledger_file(), utc_today()),
+    )
+
+
+def _store_ledger(ledger: Ledger) -> None:
+    from care_ops_agent.visits import utc_today, write_day_creates
+
+    st.session_state.ledger_session = ledger.session_creates
+    write_day_creates(_day_ledger_file(), utc_today(), ledger.day_creates)
+
+
+def _opened() -> list[Tracked]:
+    rows = []
+    allow = seed_keys(os.environ.get("ASANA_SEED_GIDS", "")) | seed_keys(os.environ.get("SF_SEED_IDS", ""))
+    for item in st.session_state.opened:
+        key = str(item.get("key") or "")
+        rows.append(Tracked(
+            str(item.get("system") or ""),
+            key,
+            str(item.get("name") or ""),
+            str(item.get("session_id") or ""),
+            None,
+            seed=key in allow,
+        ))
+    return rows
+
+
+def _remember(record: Tracked) -> None:
+    st.session_state.opened.append({
+        "system": record.system,
+        "key": record.key,
+        "name": record.name,
+        "session_id": record.session_id,
+    })
+
+
+def _say(text: str) -> None:
+    st.session_state.banner = safe_prose(text) or public_text(text)
+    st.session_state.banner_week = int(st.session_state.week)
+
+
+def _run_action(label: str, fn) -> None:
+    if not st.button(label, disabled=bool(st.session_state.busy), key=f"act-{label}"):
+        return
+    st.session_state.busy = True
+    try:
+        with st.spinner(label):
+            _say(fn())
+    except VisitError as exc:
+        _say(str(exc))
+    except Exception:
+        _say("That action did not finish. Nothing else was changed.")
+    finally:
+        st.session_state.busy = False
+    st.rerun()
+
+
+def _asana_client():
+    from care_ops_agent.pm.asana import LiveAsanaClient
+
+    return LiveAsanaClient(
+        os.environ["ASANA_ACCESS_TOKEN"].strip(),
+        os.environ["ASANA_WORKSPACE_GID"].strip(),
+    )
+
+
+def _add_asana(title: str) -> str:
+    if not asana_ready():
+        return not_configured_message(
+            "Asana",
+            "ASANA_BACKEND, ASANA_ACCESS_TOKEN, and ASANA_WORKSPACE_GID",
+        )
+    from care_ops_agent.pm.asana import PROJECT_NAME
+
+    client = _asana_client()
+    project = client.find_project(PROJECT_NAME)
+    if project is None:
+        return "Asana is connected, and the Care-gap work plan project is not there yet. Nothing was created."
+    ledger = _ledger()
+    record = open_asana(
+        _visit(),
+        ledger,
+        client,
+        str(project["gid"]),
+        title,
+        seed_keys(os.environ.get("ASANA_SEED_GIDS", "")),
+    )
+    _store_ledger(ledger)
+    _remember(record)
+    link = record.key
+    return f"Asana task {link} is open for this visit."
+
+
+def _salesforce_client():
+    from care_ops_agent.crm.client import LOGIN_URL, LiveSalesforceClient
+
+    return LiveSalesforceClient(
+        username=os.environ["SF_USERNAME"].strip(),
+        password=os.environ["SF_PASSWORD"].strip(),
+        security_token=os.environ["SF_SECURITY_TOKEN"].strip(),
+        client_id=os.environ["SF_CLIENT_ID"].strip(),
+        client_secret=os.environ["SF_CLIENT_SECRET"].strip(),
+        login_url=os.environ.get("SF_LOGIN_URL", LOGIN_URL).strip() or LOGIN_URL,
+    )
+
+
+def _add_salesforce(title: str) -> str:
+    if not salesforce_ready():
+        return not_configured_message(
+            "Salesforce",
+            "SALESFORCE_BACKEND, SF_USERNAME, SF_PASSWORD, SF_SECURITY_TOKEN, SF_CLIENT_ID, and SF_CLIENT_SECRET",
+        )
+    client = _salesforce_client()
+    ledger = _ledger()
+    record = open_salesforce(
+        _visit(),
+        ledger,
+        client,
+        title,
+        seed_keys(os.environ.get("SF_SEED_IDS", "")),
+    )
+    _store_ledger(ledger)
+    _remember(record)
+    return f"Salesforce task {record.key} is open for this visit."
+
+
+def _resolve() -> str:
+    records = _opened()
+    if not records:
+        return "This visit has not opened a record yet."
+    visit = _visit()
+    ledger = _ledger()
+    closed = 0
+    for record in records:
+        if record.system == "asana":
+            if not asana_ready():
+                return not_configured_message("Asana", "ASANA_ACCESS_TOKEN and ASANA_WORKSPACE_GID")
+            client = _asana_client()
+        else:
+            if not salesforce_ready():
+                return not_configured_message("Salesforce", "the SF_ login secrets")
+            client = _salesforce_client()
+        close_one(record, visit, ledger, client, resolve=True)
+        closed += 1
+    st.session_state.opened = []
+    return f"Resolve closed {closed} records from this visit. Owner seed records were not changed."
+
+
+def _render_week_body(week: int, view: dict) -> None:
+    rows = view["rows"]
+    summary = view["summary"]
+    if week == 1:
+        st.subheader(view["definition"]["measure_label"])
+        _hrsa_note(st.session_state.source_id, st.session_state.measure_id)
+        _render_metrics(summary)
+        _render_note(view)
+        _render_chart(rows)
+        state, search = _slice_controls(rows)
+        shown = filter_rows(rows, state=state, search=search)
+        _render_table(shown, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
+        return
+    if week == 2:
+        st.markdown("**On this page.** The widest gaps, then the review sentence.")
+        _render_chart(rows)
+        note = recommendation_note(summary, rows, view["definition"])
+        st.write(gloss_text(note["text"]))
+        st.caption("Plan: name the widest gap. Do: open the work in week 3. Study: the same comparator. Act: close the visit in week 4.")
+        return
+    if week == 3:
+        st.markdown("**On this page.** Spreadsheet, Asana, Salesforce.")
+        records = table_records(widest_rows(rows, limit=CHART_LIMIT))
+        st.download_button(
+            "Download the Excel review",
+            table_xlsx(records, title=view["definition"]["measure_label"]),
+            file_name="care_gap_review.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        title = view["definition"]["measure_label"]
+        _run_action("Add an Asana task", lambda: _add_asana(title))
+        _run_action("Add a Salesforce task", lambda: _add_salesforce(title))
+        return
+    st.markdown("**On this page.** The public chart, then Resolve.")
+    tableau = os.environ.get("TABLEAU_PUBLIC_URL", "").strip()
+    if tableau.startswith("https://public.tableau.com/"):
+        st.link_button("Open the Tableau Public chart", tableau)
+    else:
+        st.info(not_configured_message("Tableau Public", "TABLEAU_PUBLIC_URL"))
+    _render_note(view)
+    _run_action("Resolve this visit", _resolve)
+
+
+def _clear_banner() -> None:
+    st.session_state.banner = ""
+    st.session_state.banner_week = 0
+
+
+def _render_weeks() -> None:
+    week = min(max(int(st.session_state.week), 1), 4)
+    st.session_state.week = week
+    if int(st.session_state.banner_week) not in (0, week):
+        _clear_banner()
+    spec = WEEKS[week - 1]
+    st.progress(week / 4)
+    st.caption(f"Week {week} of 4. {spec.title}")
+    st.subheader(spec.title)
+    st.write(spec.intro)
+    with st.expander("What these words mean"):
+        for term, meaning in spec.gloss:
+            st.write(f"**{term}.** {meaning}")
+    if st.session_state.banner and int(st.session_state.banner_week) == week:
+        st.info(st.session_state.banner)
+    shown = int(st.session_state.shown_week) == week
+    if not shown:
+        if st.button(spec.show_label, type="primary", key=f"show-{week}"):
+            _clear_banner()
+            st.session_state.shown_week = week
+            st.rerun()
+        return
+    view, error = _load_view()
+    if error or view is None:
+        _data_error(error or "The measure did not load.")
+    else:
+        _render_week_body(week, view)
+    if week > 1 and st.button("Back", key="week-back"):
+        _clear_banner()
+        st.session_state.week = week - 1
+        st.rerun()
+    if spec.next_label and st.button(spec.next_label, type="primary", key="week-next"):
+        _clear_banner()
+        st.session_state.week = week + 1
+        st.rerun()
+    with st.expander("Owner sign-in"):
+        typed = st.text_input("Owner passcode", type="password", key="owner_passcode")
+        if st.button("Mark this visit as the owner", key="owner-mark"):
+            st.session_state.owner = passcode_matches(typed, os.environ.get("ASANA_OWNER_PASSCODE", ""))
+            _say("This visit is marked as the owner." if st.session_state.owner else "That passcode did not match.")
+            st.rerun()
+
+
 def main() -> None:
     st.set_page_config(page_title="Care-gap walkthrough", layout="wide", initial_sidebar_state="auto")
     _apply_secrets()
@@ -539,17 +823,21 @@ def main() -> None:
     title, toggle = st.columns([4, 1])
     with title:
         st.title("Care-gap walkthrough")
-        st.caption("Seven steps, from the question to the recommendation. Python does the math.")
+        st.caption("Four weeks, from the public rates to the close-out. Python does the math.")
     with toggle:
         st.toggle(
             "Free explore",
             key="free_explore",
             help="Leave the steps and use the source, measure, state, and name filters yourself.",
         )
+    seen = st.session_state.get("explore_seen")
+    if seen is not None and bool(seen) != bool(st.session_state.free_explore):
+        _clear_banner()
+    st.session_state.explore_seen = bool(st.session_state.free_explore)
     if st.session_state.free_explore:
         _render_explore()
         return
-    _render_guided()
+    _render_weeks()
 
 
 if __name__ == "__main__":

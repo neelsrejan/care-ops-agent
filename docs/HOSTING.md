@@ -77,7 +77,7 @@ TABLEAU_PUBLIC_URL = ""
 
 ## What a visitor sees
 
-The public app is https://care-ops-agent.streamlit.app/. It opens as a seven-step walkthrough: the brief, the file, the national picture, the widest gaps, one slice, a check of the source and the sentence, then the recommendation. **Next** and **Back** move through that order. Each step has a suggested button so the visitor does not have to invent a query. The comparator stays national when a step filters the table. The slice step downloads the filtered rows as CSV. The note and the recommendation are the deterministic narration unless a model is on; the caption says the fidelity check passed. A draft that adds a number is rejected.
+The public app is https://care-ops-agent.streamlit.app/. It opens as four weeks. Week 1 shows the public rates. Week 2 shows the widest gaps. Week 3 downloads an Excel file and can create one Asana task and one Salesforce task for the visit. Week 4 links Tableau Public and Resolve closes only that visit's records. **Free explore** still has the source, measure, state, and name filters. The comparator stays national when a filter shrinks the table. A draft that adds a number is rejected.
 
 **Free explore** is a toggle on every step and a button on the last step. It puts back the source and measure selectors, the state and name filters, the chart, the full table, the CSV download, and the source citation.
 

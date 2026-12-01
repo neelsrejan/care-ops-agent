@@ -156,9 +156,9 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
 
     app = _click(app, "Show me the work products")
     app = _click(app, "Add an Asana task")
-    assert "Asana is not connected" in _visible(app)
+    assert "Asana isn't connected in this demo" in _visible(app)
     app = _click(app, "Next: Close out")
-    assert "Asana is not connected" not in _visible(app)
+    assert "Asana isn't connected in this demo" not in _visible(app)
     assert "Week 4 of 4" in _visible(app)
     app = _click(app, "Show me the close-out")
     app = _click(app, "Resolve this visit")

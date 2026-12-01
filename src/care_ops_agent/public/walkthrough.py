@@ -433,10 +433,11 @@ def recommendation_note(
             f"Recommendation: review the {facts['n_worse']} entities that are at least "
             f"{facts['threshold_pp']} percentage points worse than the comparator of "
             f"{facts['comparator_percent']} percent. "
-            f"Start with {facts['worst_name']}{where}, at {facts['worst_percent']} percent, "
-            f"{facts['worst_gap_pp']} percentage points worse. "
-            "Python computed the rates and the gaps. This sentence only restates those figures. "
-            f"{facts['n_with_rate']} of {facts['n_entities']} entities have a rate. "
+            f"Start with {facts['worst_name']}{where}. "
+            f"The rate there is {facts['worst_percent']} percent, "
+            f"{facts['worst_gap_pp']} points worse than the national rate of "
+            f"{facts['comparator_percent']} percent. "
+            f"{facts['n_with_rate']} of {facts['n_entities']} places have a rate. "
             f"{caveat}"
         )
     return narrate(draft, facts, system_prompt=PUBLIC_SYSTEM_PROMPT)

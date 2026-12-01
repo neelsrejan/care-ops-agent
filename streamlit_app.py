@@ -354,7 +354,7 @@ def _render_table(rows: list[dict], *, source_id: str, measure_id: str) -> None:
     keep = [key for key in titles if key in frame.columns]
     frame = frame[keep].rename(columns=titles)
     st.dataframe(frame, width="stretch", hide_index=True)
-    file_name = f"{source_id}_{measure_id}.csv"
+    file_name = "care_gap_table.csv"
     noun = _row_noun(source_id, len(frame))
     download, note = st.columns([1, 2])
     with download:
@@ -862,8 +862,8 @@ def _render_finish() -> None:
     st.subheader("You finished the four weeks")
     st.write("Week 1 showed where care looks worse than the country.")
     st.write("Week 2 kept the five places furthest behind.")
-    st.write("Week 3 saved the spreadsheet and opened the tasks for this visit.")
-    st.write("Week 4 closed this visit.")
+    st.write("Week 3 offered the spreadsheet and, when connected, a task for this visit.")
+    st.write("Week 4 was the close for this visit.")
     st.write(st.session_state.closed_summary or "No tasks from this visit were closed.")
     st.write("Next, read how the measures are built, or look at the source.")
     st.link_button("Academy", "https://neelsrejan.github.io/care-ops-agent/")

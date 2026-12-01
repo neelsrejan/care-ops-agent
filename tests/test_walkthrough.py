@@ -151,6 +151,8 @@ def test_visitor_copy_hides_field_codes_and_secret_names():
 
     assert "CARE_OPS" not in visitor_data_message()
     assert "DATABASE_URL" not in visitor_data_message()
+    assert "DSN" not in visitor_data_message()
+    assert "published" not in visitor_data_message()
     note = visitor_count_note("diabetes_poor_control")
     assert note.startswith("The public file gives counts")
     assert "T7_" not in note

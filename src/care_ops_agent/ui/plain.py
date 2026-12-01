@@ -50,7 +50,7 @@ def tableau_unlinked_message() -> str:
 
 def visitor_data_message() -> str:
     """What a visitor sees when the rates do not load. No setup names."""
-    return "The published rates did not load. Try the page again in a moment."
+    return "The rates did not load. Try the page again, or come back later."
 
 
 def owner_setup_caption() -> str:

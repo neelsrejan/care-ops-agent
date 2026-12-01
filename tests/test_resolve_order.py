@@ -102,3 +102,5 @@ def test_finish_replaces_week_four(monkeypatch, tmp_path):
     assert "Week 4 of 4" not in shown
     assert "Close the loop" not in shown
     assert shown.count("Closed the Asana task you created.") == 1
+    assert "saved the spreadsheet" not in shown
+    assert "opened the tasks" not in shown

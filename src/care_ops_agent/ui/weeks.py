@@ -61,7 +61,7 @@ WEEKS: tuple[Week, ...] = (
         "Show me the close-out",
         "",
         (
-            ("Resolve", "Mark this visit's tasks complete. It does not delete the owner's list."),
+            ("Resolve", "Close the tasks this visit opened. The owner's original list stays as it is."),
             ("Tableau Public", "A published chart. The page links to it when the address is set."),
         ),
     ),

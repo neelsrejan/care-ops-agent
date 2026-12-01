@@ -20,8 +20,7 @@ import streamlit as st
 
 from care_ops_agent.public import catalog
 from care_ops_agent.public.dsn import HostedDatabaseRequired, public_text, require_hosted_dsn
-from care_ops_agent.public.integrations import credential_gaps, credential_message, live_status
-from care_ops_agent.public.parse import HRSA_PERCENT_NOTES
+from care_ops_agent.public.integrations import credential_gaps, live_status
 from care_ops_agent.public.query import build_view
 from care_ops_agent.public.secrets import SECRET_NAMES, apply_secret_values
 from care_ops_agent.act import (
@@ -33,9 +32,20 @@ from care_ops_agent.act import (
     seed_keys,
 )
 from care_ops_agent.export.sheet import table_xlsx
-from care_ops_agent.ui.plain import gloss_text, safe_prose
+from care_ops_agent.ui.plain import (
+    chart_label,
+    closed_sentence,
+    column_titles,
+    gloss_text,
+    owner_setup_caption,
+    safe_prose,
+    tableau_unlinked_message,
+    visitor_connections_note,
+    visitor_count_note,
+    visitor_unavailable,
+)
 from care_ops_agent.ui.weeks import WEEKS
-from care_ops_agent.visits import Ledger, Tracked, Visit, VisitError, not_configured_message, passcode_matches
+from care_ops_agent.visits import Ledger, Tracked, Visit, VisitError, passcode_matches
 from care_ops_agent.public.walkthrough import (
     BANNER,
     CHART_LIMIT,
@@ -135,6 +145,9 @@ def _init_state() -> None:
     st.session_state.setdefault("visit_id", "")
     st.session_state.setdefault("owner", False)
     st.session_state.setdefault("opened", [])
+    st.session_state.setdefault("action_notes", {})
+    st.session_state.setdefault("finished", False)
+    st.session_state.setdefault("closed_summary", "")
     st.session_state.setdefault("ledger_session", 0)
     st.session_state.setdefault("ledger_day", 0)
     if not str(st.session_state.visit_id).strip():
@@ -305,23 +318,31 @@ def _render_chart(rows: list[dict]) -> None:
         st.caption("No entity has a gap on this measure.")
         return
     frame = pd.DataFrame(records)
+    frame["label"] = [chart_label(name, state) for name, state in zip(frame["name"], frame["state"])]
     import altair as alt
 
     low = min(0.0, float(frame["gap_pp"].min()))
     high = max(5.0, float(frame["gap_pp"].max()))
+    axis = alt.Axis(labelLimit=0, labelColor="#1F2937", titleColor="#1F2937", labelFontSize=14, titleFontSize=16)
     chart = (
         alt.Chart(frame)
         .mark_bar(color="#0B3A5B")
         .encode(
             x=alt.X(
                 "gap_pp:Q",
-                title="Percentage points worse than the comparator",
+                title="Points worse than the national rate",
                 scale=alt.Scale(domain=[low, high], nice=False),
+                axis=axis,
             ),
-            y=alt.Y("name:N", sort="-x", title=None),
-            tooltip=["name", "state", "rate_percent", "gap_pp"],
+            y=alt.Y("label:N", sort="-x", title=None, axis=axis),
+            tooltip=[
+                alt.Tooltip("name:N", title="Name"),
+                alt.Tooltip("state:N", title="State"),
+                alt.Tooltip("rate_percent:Q", title="Rate (%)"),
+                alt.Tooltip("gap_pp:Q", title="Gap vs comparator (points)"),
+            ],
         )
-        .properties(height=max(220, 28 * len(frame)))
+        .properties(height=max(240, 56 * len(frame)))
     )
     st.altair_chart(chart, width="stretch")
     noun = "bar" if len(frame) == 1 else "bars"
@@ -331,7 +352,10 @@ def _render_chart(rows: list[dict]) -> None:
 
 
 def _render_table(rows: list[dict], *, source_id: str, measure_id: str) -> None:
+    titles = column_titles(source_id, measure_id)
     frame = pd.DataFrame(table_records(rows))
+    keep = [key for key in titles if key in frame.columns]
+    frame = frame[keep].rename(columns=titles)
     st.dataframe(frame, width="stretch", hide_index=True)
     st.download_button(
         "Download this table",
@@ -349,7 +373,7 @@ def _render_connections() -> None:
     )
     gaps = credential_gaps()
     if gaps:
-        st.error(public_text(credential_message(gaps)))
+        st.error(visitor_connections_note())
     for row in _probes(_integration_fingerprint(), str(st.session_state.get("visit_id") or "")):
         if row["ok"]:
             st.success(public_text(row["summary"]))
@@ -384,8 +408,11 @@ def _render_source(view: dict) -> None:
 
 
 def _hrsa_note(source_id: str, measure_id: str) -> None:
-    if source_id == "hrsa_uds" and measure_id in HRSA_PERCENT_NOTES:
-        st.info(HRSA_PERCENT_NOTES[measure_id])
+    if source_id != "hrsa_uds":
+        return
+    note = visitor_count_note(measure_id)
+    if note:
+        st.info(note)
 
 
 def _slice_controls(rows: list[dict]) -> tuple[str, str]:
@@ -612,17 +639,29 @@ def _say(text: str) -> None:
     st.session_state.banner_week = int(st.session_state.week)
 
 
-def _run_action(label: str, fn) -> None:
+def _remember_note(slot: str, text: str) -> None:
+    notes = dict(st.session_state.action_notes)
+    notes[slot] = safe_prose(text) or public_text(text)
+    st.session_state.action_notes = notes
+
+
+def _show_note(slot: str) -> None:
+    text = (st.session_state.action_notes or {}).get(slot) or ""
+    if text:
+        st.info(text)
+
+
+def _run_action(label: str, slot: str, fn) -> None:
     if not st.button(label, disabled=bool(st.session_state.busy), key=f"act-{label}"):
         return
     st.session_state.busy = True
     try:
         with st.spinner(label):
-            _say(fn())
+            _remember_note(slot, fn())
     except VisitError as exc:
-        _say(str(exc))
+        _remember_note(slot, str(exc))
     except Exception:
-        _say("That action did not finish. Nothing else was changed.")
+        _remember_note(slot, "That action did not finish. Nothing else was changed.")
     finally:
         st.session_state.busy = False
     st.rerun()
@@ -639,10 +678,7 @@ def _asana_client():
 
 def _add_asana(title: str) -> str:
     if not asana_ready():
-        return not_configured_message(
-            "Asana",
-            "ASANA_BACKEND, ASANA_ACCESS_TOKEN, and ASANA_WORKSPACE_GID",
-        )
+        return visitor_unavailable("Asana")
     from care_ops_agent.pm.asana import PROJECT_NAME
 
     client = _asana_client()
@@ -679,10 +715,7 @@ def _salesforce_client():
 
 def _add_salesforce(title: str) -> str:
     if not salesforce_ready():
-        return not_configured_message(
-            "Salesforce",
-            "SALESFORCE_BACKEND, SF_USERNAME, SF_PASSWORD, SF_SECURITY_TOKEN, SF_CLIENT_ID, and SF_CLIENT_SECRET",
-        )
+        return visitor_unavailable("Salesforce")
     client = _salesforce_client()
     ledger = _ledger()
     record = open_salesforce(
@@ -701,22 +734,24 @@ def _resolve() -> str:
     records = _opened()
     if not records:
         return "This visit has not opened a record yet."
+    # Check every system first. A later miss must not close the earlier task
+    # and then say that nothing was closed.
+    if any(record.system == "asana" for record in records) and not asana_ready():
+        return visitor_unavailable("Asana", done="closed")
+    if any(record.system != "asana" for record in records) and not salesforce_ready():
+        return visitor_unavailable("Salesforce", done="closed")
     visit = _visit()
     ledger = _ledger()
-    closed = 0
+    closed: list[str] = []
     for record in records:
-        if record.system == "asana":
-            if not asana_ready():
-                return not_configured_message("Asana", "ASANA_ACCESS_TOKEN and ASANA_WORKSPACE_GID")
-            client = _asana_client()
-        else:
-            if not salesforce_ready():
-                return not_configured_message("Salesforce", "the SF_ login secrets")
-            client = _salesforce_client()
+        client = _asana_client() if record.system == "asana" else _salesforce_client()
         close_one(record, visit, ledger, client, resolve=True)
-        closed += 1
+        closed.append(record.system)
     st.session_state.opened = []
-    return f"Resolve closed {closed} records from this visit. Owner seed records were not changed."
+    sentence = closed_sentence(closed)
+    st.session_state.closed_summary = sentence
+    st.session_state.finished = True
+    return sentence
 
 
 def _render_week_body(week: int, view: dict) -> None:
@@ -733,38 +768,69 @@ def _render_week_body(week: int, view: dict) -> None:
         _render_table(shown, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
         return
     if week == 2:
-        st.markdown("**On this page.** The widest gaps, then the review sentence.")
+        st.markdown("**On this page.** Who is furthest behind, then the four-step cycle.")
         _render_chart(rows)
         note = recommendation_note(summary, rows, view["definition"])
         st.write(gloss_text(note["text"]))
-        st.caption("Plan: name the widest gap. Do: open the work in week 3. Study: the same comparator. Act: close the visit in week 4.")
+        st.subheader("The improvement cycle")
+        st.write(
+            "Plan: name the place furthest behind. "
+            "Do: open that work in week 3. "
+            "Study: compare the next result with the same national rate. "
+            "Act: close this visit in week 4."
+        )
         return
     if week == 3:
         st.markdown("**On this page.** Spreadsheet, Asana, Salesforce.")
         records = table_records(widest_rows(rows, limit=CHART_LIMIT))
         st.download_button(
             "Download the Excel review",
-            table_xlsx(records, title=view["definition"]["measure_label"]),
+            table_xlsx(
+                records,
+                title=view["definition"]["measure_label"],
+                source_id=st.session_state.source_id,
+                measure_id=st.session_state.measure_id,
+            ),
             file_name="care_gap_review.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
         title = view["definition"]["measure_label"]
-        _run_action("Add an Asana task", lambda: _add_asana(title))
-        _run_action("Add a Salesforce task", lambda: _add_salesforce(title))
+        _run_action("Add an Asana task", "asana", lambda: _add_asana(title))
+        _show_note("asana")
+        _run_action("Add a Salesforce task", "salesforce", lambda: _add_salesforce(title))
+        _show_note("salesforce")
         return
-    st.markdown("**On this page.** The public chart, then Resolve.")
+    st.markdown("**On this page.** The public chart, then the close.")
     tableau = os.environ.get("TABLEAU_PUBLIC_URL", "").strip()
     if tableau.startswith("https://public.tableau.com/"):
         st.link_button("Open the Tableau Public chart", tableau)
     else:
-        st.info(not_configured_message("Tableau Public", "TABLEAU_PUBLIC_URL"))
+        st.write(tableau_unlinked_message())
     _render_note(view)
-    _run_action("Resolve this visit", _resolve)
+    _run_action("Resolve this visit", "resolve", _resolve)
+    if not st.session_state.finished:
+        _show_note("resolve")
+    if st.button("Finish the story", type="primary", key="finish-story"):
+        st.session_state.finished = True
+        if not st.session_state.closed_summary:
+            st.session_state.closed_summary = "No tasks from this visit were closed."
+        _clear_banner()
+        st.rerun()
+    if st.session_state.finished:
+        st.subheader("You finished the four weeks")
+        st.write(
+            "You saw where care looks worse than the country, which place is furthest behind, "
+            "and the spreadsheet for that review."
+        )
+        st.write(st.session_state.closed_summary or "No tasks from this visit were closed.")
+        st.link_button("Academy", "https://neelsrejan.github.io/care-ops-agent/")
+        st.link_button("Source repository", "https://github.com/neelsrejan/care-ops-agent")
 
 
 def _clear_banner() -> None:
     st.session_state.banner = ""
     st.session_state.banner_week = 0
+    st.session_state.action_notes = {}
 
 
 def _render_weeks() -> None:
@@ -803,6 +869,7 @@ def _render_weeks() -> None:
         st.session_state.week = week + 1
         st.rerun()
     with st.expander("Owner sign-in"):
+        st.caption(owner_setup_caption())
         typed = st.text_input("Owner passcode", type="password", key="owner_passcode")
         if st.button("Mark this visit as the owner", key="owner-mark"):
             st.session_state.owner = passcode_matches(typed, os.environ.get("ASANA_OWNER_PASSCODE", ""))

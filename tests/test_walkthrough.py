@@ -133,6 +133,62 @@ def test_filter_keeps_gap_order_and_the_chart_is_the_top_slice():
     assert CHART_LIMIT == 15
 
 
+def test_visitor_copy_hides_field_codes_and_secret_names():
+    from care_ops_agent.export.sheet import table_xlsx
+    from care_ops_agent.ui.plain import (
+        chart_label,
+        closed_sentence,
+        column_titles,
+        owner_setup_caption,
+        tableau_unlinked_message,
+        visitor_connections_note,
+        visitor_count_note,
+        visitor_unavailable,
+    )
+    from openpyxl import load_workbook
+    from io import BytesIO
+
+    note = visitor_count_note("diabetes_poor_control")
+    assert note.startswith("The public file gives counts")
+    assert "T7_" not in note
+    assert "published_percent" not in note
+    unavailable = visitor_unavailable("Salesforce")
+    closed = visitor_unavailable("Asana", done="closed")
+    assert closed == "Asana isn't connected in this demo, so no task was closed."
+    fresh = (
+        unavailable,
+        closed,
+        visitor_unavailable("Salesforce", done="closed"),
+        visitor_connections_note(),
+        tableau_unlinked_message(),
+        owner_setup_caption(),
+    )
+    for text in fresh:
+        for needle in ("ASANA_", "SF_", "TABLEAU_PUBLIC_URL", "token", "published"):
+            assert needle not in text
+    assert "Nothing was created" not in unavailable
+    titles = column_titles("hrsa_uds", "diabetes_poor_control")
+    assert titles["rate_percent"] == "Rate (%)"
+    assert titles["gap_pp"] == "Gap vs comparator (points)"
+    assert titles["numerator"] == "Poor-control patients"
+    assert "status" not in titles
+    label = chart_label("MINISTRY OF HEALTH AND ENVIRONMENT", "MH")
+    assert "MINISTRY OF HEALTH AND ENVIRONMENT" in label
+    assert label.endswith("MH")
+    assert "\n" in label
+    book = load_workbook(BytesIO(table_xlsx([
+        {"name": "Cedar", "id": "1", "state": "TX", "rate_percent": 55, "gap_pp": 15.5,
+         "numerator": 55, "denominator": 100, "status": ""},
+    ], title="Diabetes")))
+    headers = [cell.value for cell in next(book.active.iter_rows(max_row=1))]
+    assert headers[3] == "Rate (%)"
+    assert "status" not in headers
+    assert closed_sentence(["asana", "salesforce"]) == (
+        "Closed the Asana task you created and the Salesforce task you created. "
+        "The owner's original list was left as it is."
+    )
+
+
 def test_table_records_match_the_hosted_columns():
     result = _diabetes_rows()
     record = table_records(result["rows"])[0]

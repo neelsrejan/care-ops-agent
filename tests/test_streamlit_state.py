@@ -155,6 +155,11 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
 
     app = _click(app, "Next: Diagnose")
     app = _click(app, "Show me who is furthest behind")
+    app = _click(app, "Back")
+    assert "Week 1 of 4" in _visible(app)
+    assert not any(item.label == "Show me the gaps" for item in app.button)
+    assert any(item.label == "Next: Diagnose" for item in app.button)
+    app = _click(app, "Next: Diagnose")
     app = _click(app, "Next: Do the work")
     assert "Week 3 of 4" in _visible(app)
     assert app.session_state["slice_state"] == "TX"

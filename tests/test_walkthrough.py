@@ -137,6 +137,7 @@ def test_visitor_copy_hides_field_codes_and_secret_names():
     from care_ops_agent.export.sheet import table_xlsx
     from care_ops_agent.ui.plain import (
         chart_label,
+        opened_task_message,
         closed_sentence,
         column_titles,
         owner_setup_caption,
@@ -181,6 +182,12 @@ def test_visitor_copy_hides_field_codes_and_secret_names():
     assert "MINISTRY OF HEALTH AND ENVIRONMENT" in label
     assert label.endswith("MH")
     assert "\n" in label
+    doubled = chart_label("RURAL HEALTH CORP. OF NORTHEASTERN PA", "PA")
+    assert doubled.count("PA") == 1
+    assert "PA\nPA" not in doubled
+    opened = opened_task_message("Asana")
+    assert opened == "A task is open in Asana for this visit."
+    assert not any(character.isdigit() for character in opened)
     book = load_workbook(BytesIO(table_xlsx([
         {"name": "Cedar", "id": "1", "state": "TX", "rate_percent": 55, "gap_pp": 15.5,
          "numerator": 55, "denominator": 100, "status": ""},

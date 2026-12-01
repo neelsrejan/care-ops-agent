@@ -104,3 +104,42 @@ def test_finish_replaces_week_four(monkeypatch, tmp_path):
     assert shown.count("Closed the Asana task you created.") == 1
     assert "saved the spreadsheet" not in shown
     assert "opened the tasks" not in shown
+
+
+def test_download_click_says_the_file_started(monkeypatch, tmp_path):
+    monkeypatch.setenv("CARE_OPS_OUT", str(tmp_path))
+
+    def page() -> None:
+        import streamlit as st
+        import streamlit_app as app
+
+        app._load_view = lambda: (
+            {
+                "note": {"text": "Numeric note.", "fidelity": {"ok": True}, "backend": "deterministic"},
+                "rows": [],
+                "summary": {},
+                "definition": {"measure_label": "Diabetes"},
+                "source": {},
+            },
+            None,
+        )
+        st.session_state.visit_id = "abc123"
+        app._init_state()
+        st.session_state.week = 3
+        st.session_state.shown_week = 3
+        app._render_weeks()
+
+    app = AppTest.from_function(page, default_timeout=30).run()
+    assert not app.exception
+    before = " ".join(str(item.value) for item in app.caption)
+    assert "Started care_gap_review.xlsx." not in before
+    next(item for item in app.download_button if item.label == "Download the Excel review").click()
+    app = app.run()
+    assert not app.exception
+    after = " ".join(str(item.value) for item in app.caption)
+    assert "Started care_gap_review.xlsx." in after
+    next(item for item in app.button if item.label == "Next: Close out").click()
+    app = app.run()
+    assert not app.exception
+    cleared = " ".join(str(item.value) for item in app.caption)
+    assert "Started care_gap_review.xlsx." not in cleared

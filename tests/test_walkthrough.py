@@ -189,8 +189,8 @@ def test_visitor_copy_hides_field_codes_and_secret_names():
     opened = opened_task_message("Asana")
     assert opened == "A task is open in Asana for this visit."
     assert not any(character.isdigit() for character in opened)
-    grouped = group_large_counts("Total patients with poor control: 695520 of 2667992.")
-    assert grouped == "Total patients with poor control: 695,520 of 2,667,992."
+    grouped = group_large_counts("Poor-control patients: 695520 of 2667992 diabetes patients.")
+    assert grouped == "Poor-control patients: 695,520 of 2,667,992 diabetes patients."
     book = load_workbook(BytesIO(table_xlsx([
         {"name": "Cedar", "id": "1", "state": "TX", "rate_percent": 55, "gap_pp": 15.5,
          "numerator": 55, "denominator": 100, "status": ""},

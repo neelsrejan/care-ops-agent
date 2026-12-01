@@ -150,6 +150,38 @@ def test_open_task_line_survives_back(monkeypatch, tmp_path):
     assert app.session_state["opened"][0]["key"] == "T1"
 
 
+def test_foreign_open_task_is_not_this_visit(monkeypatch, tmp_path):
+    monkeypatch.setenv("CARE_OPS_OUT", str(tmp_path))
+
+    def page() -> None:
+        import streamlit as st
+        import streamlit_app as app
+
+        app._load_view = lambda: (
+            {
+                "note": {"text": "Numeric note.", "fidelity": {"ok": True}, "backend": "deterministic"},
+                "rows": [],
+                "summary": {},
+                "definition": {"measure_label": "Diabetes"},
+                "source": {},
+            },
+            None,
+        )
+        st.session_state.visit_id = "abc123"
+        app._init_state()
+        st.session_state.week = 3
+        st.session_state.shown_week = 3
+        st.session_state.action_notes = {}
+        st.session_state.opened = [
+            {"system": "asana", "key": "T9", "name": "[v:other] Diabetes", "session_id": "other"},
+        ]
+        app._render_weeks()
+
+    app = AppTest.from_function(page, default_timeout=30).run()
+    assert not app.exception
+    assert "A task is open in Asana for this visit." not in _visible(app)
+
+
 def test_download_click_says_the_file_started(monkeypatch, tmp_path):
     monkeypatch.setenv("CARE_OPS_OUT", str(tmp_path))
 

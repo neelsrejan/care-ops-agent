@@ -289,9 +289,9 @@ def _render_metrics(summary: dict, *, source_id: str, measure_id: str) -> None:
     noun = {"hrsa_uds": "Health centers", "cms_stars": "Contracts", "cdc_places": "Counties"}.get(
         source_id, "Places"
     )
-    pooled_label = "Total patients"
+    pooled_label = "People in the measure"
     if measure_id == "diabetes_poor_control":
-        pooled_label = "Total patients with poor control"
+        pooled_label = "Poor-control of diabetes patients"
     pooled = "—"
     if summary.get("pooled_numerator") is not None:
         pooled = (
@@ -685,7 +685,11 @@ def _remember_note(slot: str, text: str) -> None:
 
 
 def _has_open(system: str) -> bool:
-    return any(str(item.get("system")) == system for item in st.session_state.opened)
+    visit = str(st.session_state.visit_id)
+    return any(
+        str(item.get("system")) == system and str(item.get("session_id") or "") == visit
+        for item in st.session_state.opened
+    )
 
 
 def _show_note(slot: str) -> None:
@@ -912,7 +916,12 @@ def _render_focus(rows: list[dict]) -> None:
 
 def _render_finish() -> None:
     created = [str(item) for item in st.session_state.created_systems]
-    still_open = {str(item.get("system")) for item in st.session_state.opened}
+    visit = str(st.session_state.visit_id)
+    still_open = {
+        str(item.get("system"))
+        for item in st.session_state.opened
+        if str(item.get("session_id") or "") == visit
+    }
     st.subheader("You finished the four weeks")
     st.write("You looked at where care is worse than the national rate, then the five places furthest behind.")
     if created and not still_open:

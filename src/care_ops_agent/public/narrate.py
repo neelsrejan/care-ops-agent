@@ -77,12 +77,14 @@ def public_note(result: dict[str, Any], definition: dict[str, str]) -> dict[str,
     ]
     if "pooled_numerator" in facts:
         if definition.get("measure_id") == "diabetes_poor_control":
-            lead = "Total patients with poor control"
+            pieces.append(
+                f"Poor-control patients: {facts['pooled_numerator']} of "
+                f"{facts['pooled_denominator']} diabetes patients."
+            )
         else:
-            lead = "Total patients"
-        pieces.append(
-            f"{lead}: {facts['pooled_numerator']} of {facts['pooled_denominator']}."
-        )
+            pieces.append(
+                f"{facts['pooled_numerator']} of {facts['pooled_denominator']} people in the measure."
+            )
     if worst is not None:
         pieces.append(
             f"The widest gap is {facts['worst_gap_pp']} percentage points "

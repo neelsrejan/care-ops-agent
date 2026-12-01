@@ -117,7 +117,9 @@ def test_visitor_note_names_health_centers_and_the_national_rate():
     assert note["fidelity"]["ok"]
     assert "health centers have a rate" in text
     assert "The national rate is" in text
-    assert "Total patients with poor control:" in text
+    assert "Poor-control patients:" in text
+    assert "diabetes patients" in text
+    assert "Total patients with poor control" not in text
     assert "entities" not in text
     assert "comparator" not in text.lower()
     assert "pooled count" not in text

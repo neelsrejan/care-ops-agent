@@ -6,7 +6,7 @@ import os
 import sys
 from datetime import date, datetime
 
-from care_ops_agent.act import asana_ready, cleanup_records, salesforce_ready, seed_keys
+from care_ops_agent.act import asana_ready, cleanup_records, seed_keys
 from care_ops_agent.visits import Tracked, VisitError, session_of_name
 
 
@@ -58,10 +58,7 @@ def run_cleanup(today: date | None = None) -> str:
                 lines.append(f"Asana records closed: {closed}. Project {project_url(project)}.")
     else:
         lines.append("Asana is not connected. Nothing was closed.")
-    if salesforce_ready():
-        lines.append("Salesforce cleanup needs the record list from the org. This run does not query every Task.")
-    else:
-        lines.append("Salesforce is not connected. Nothing was closed.")
+    lines.append("Salesforce is not queried. This run does not list Tasks.")
     return "\n".join(lines)
 
 

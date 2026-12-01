@@ -8,6 +8,7 @@ from care_ops_agent.act import close_one, open_asana
 from care_ops_agent.crm.client import LiveSalesforceClient
 from care_ops_agent.pm.asana import LiveAsanaClient
 from care_ops_agent.ui.plain import gloss_text, safe_prose
+from care_ops_agent.cleanup import _asana_records
 from care_ops_agent.visits import (
     DAILY_CAP,
     HEADROOM,
@@ -19,16 +20,22 @@ from care_ops_agent.visits import (
     allow_create,
     note_create,
     passcode_matches,
+    read_day_creates,
     select_cleanup,
+    session_of_name,
+    write_day_creates,
 )
 
 
 class FakeAsana:
     def __init__(self):
         self.sent = []
+        self.live_name = "[v:abc] Review diabetes"
 
     def send(self, method, url, headers=None, json=None, params=None):
         self.sent.append((method, url, json))
+        if method == "GET":
+            return {"data": {"gid": "9001", "name": self.live_name}}
         if method == "POST":
             return {"data": {"gid": "9001", "permalink_url": "https://app.asana.com/0/1/9001"}}
         return {"data": {"gid": "9001", "completed": True}}
@@ -69,16 +76,29 @@ def test_passcode_matches_hashes_not_the_raw_string():
 def test_session_cap_and_daily_pause():
     ledger = Ledger()
     for _ in range(6):
-        allow_create(ledger)
+        allow_create(ledger, "Asana")
         note_create(ledger)
     with pytest.raises(VisitError) as caught:
-        allow_create(ledger)
+        allow_create(ledger, "Asana")
     assert caught.value.code == "session"
     paused = Ledger(day_creates=DAILY_CAP - HEADROOM)
     with pytest.raises(VisitError) as caught:
-        allow_create(paused)
+        allow_create(paused, "Salesforce")
     assert caught.value.code == "paused"
-    assert "paused for today" in str(caught.value)
+    assert "Salesforce is paused for today" in str(caught.value)
+
+
+def test_day_cap_survives_a_new_session(tmp_path):
+    today = date(2026, 12, 1)
+    path = tmp_path / "visit_day_ledger.json"
+    write_day_creates(path, today, DAILY_CAP - HEADROOM)
+    fresh = Ledger(0, read_day_creates(path, today))
+    with pytest.raises(VisitError) as caught:
+        allow_create(fresh, "Asana")
+    assert caught.value.code == "paused"
+    assert "Asana is paused for today" in str(caught.value)
+    assert read_day_creates(path, today.replace(day=2)) == 0
+    assert session_of_name("[v: abc ] Review") == "abc"
 
 
 def test_owner_cannot_close_a_visitor_record_and_resolve_skips_the_cap():
@@ -110,6 +130,42 @@ def test_seed_and_allowlist_are_not_deleted():
     assert caught.value.code == "abort"
 
 
+def test_allowlisted_mislabeled_seed_is_kept():
+    class Listing:
+        def list_tasks(self, _project_gid):
+            return [{
+                "gid": "seed-gid",
+                "name": "[v:abc] Charter",
+                "created_at": "2026-11-01T00:00:00.000Z",
+            }]
+
+    records = _asana_records(Listing(), "project")
+    assert records[0].seed is False
+    assert records[0].session_id == "abc"
+    chosen = select_cleanup(records, today=date(2026, 12, 1), allow_keys={"seed-gid"})
+    assert chosen == []
+
+
+def test_read_plan_hides_other_visits():
+    from care_ops_agent.pm.asana import read_plan
+
+    class Listing:
+        def find_project(self, _name):
+            return {"gid": "p1", "name": "Care-gap work plan", "permalink_url": "https://app.asana.com/0/p1/list"}
+
+        def list_tasks(self, _project_gid):
+            return [
+                {"gid": "seed", "name": "Charter", "completed": False},
+                {"gid": "mine", "name": "[v:abc] Review", "completed": False},
+                {"gid": "theirs", "name": "[v:other] Review", "completed": True},
+            ]
+
+    status = read_plan(Listing(), visit_id="abc")
+    assert [task["name"] for task in status["tasks"]] == ["Charter", "[v:abc] Review"]
+    assert status["open_count"] == 2
+    assert status["complete_count"] == 0
+
+
 def test_asana_client_uses_the_fake_transport_and_policy():
     transport = FakeAsana()
     client = LiveAsanaClient("token", "workspace", transport=transport)
@@ -118,9 +174,12 @@ def test_asana_client_uses_the_fake_transport_and_policy():
     assert record.session_id == "abc"
     assert transport.sent[0][0] == "POST"
     close_one(record, Visit("abc"), Ledger(day_creates=DAILY_CAP), client, resolve=True)
-    assert transport.sent[1][0] == "PUT"
-    with pytest.raises(VisitError):
-        close_one(record, Visit("someone-else"), Ledger(), client, resolve=True)
+    assert [row[0] for row in transport.sent].count("PUT") == 1
+    transport.live_name = "[v:other] Review diabetes"
+    with pytest.raises(VisitError) as caught:
+        close_one(record, Visit("abc"), Ledger(), client, resolve=True)
+    assert caught.value.code == "not_yours"
+    assert [row[0] for row in transport.sent].count("PUT") == 1
 
 
 def test_salesforce_client_uses_the_fake_transport():

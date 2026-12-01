@@ -165,6 +165,10 @@ class LiveAsanaClient:
     def complete_task(self, gid: str) -> dict[str, Any]:
         return self._send("PUT", f"/tasks/{gid}", json={"data": {"completed": True}})["data"]
 
+    def get_task(self, gid: str) -> dict[str, Any]:
+        body = self._send("GET", f"/tasks/{gid}", params={"opt_fields": "name,completed"})
+        return body.get("data") or {}
+
 
 def asana_client_from_env(folder: Path) -> OfflineAsanaClient | LiveAsanaClient:
     backend = os.environ.get("ASANA_BACKEND", "offline").strip().lower()
@@ -216,8 +220,12 @@ def seed_plan(client: Any, tasks: list[dict[str, Any]], name: str = PROJECT_NAME
     }
 
 
-def read_plan(client: Any, name: str = PROJECT_NAME) -> dict[str, Any]:
-    """Read the seeded project. Does not create a project or a task."""
+def read_plan(client: Any, name: str = PROJECT_NAME, visit_id: str = "") -> dict[str, Any]:
+    """Read the seeded project. Does not create a project or a task.
+
+    Tasks named for another visit are left out. Seed tasks have no visit prefix
+    and stay visible.
+    """
     project = client.find_project(name)
     if project is None:
         return {
@@ -232,7 +240,15 @@ def read_plan(client: Any, name: str = PROJECT_NAME) -> dict[str, Any]:
             "open_count": 0,
             "complete_count": 0,
         }
-    tasks = client.list_tasks(project["gid"])
+    from care_ops_agent.visits import clean_visit_id, session_of_name
+
+    mine = clean_visit_id(visit_id)
+    tasks = []
+    for task in client.list_tasks(project["gid"]):
+        owner = session_of_name(str(task.get("name") or ""))
+        if owner and owner != mine:
+            continue
+        tasks.append(task)
     complete = sum(1 for task in tasks if task.get("completed"))
     open_count = len(tasks) - complete
     return {

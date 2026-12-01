@@ -43,7 +43,7 @@ The public app is https://care-ops-agent.streamlit.app/. It opens on a four-week
 | Excel | Workbook of the rows on screen | `export/sheet.py` | none |
 | FHIR R4 | Offline and CI only. The hosted page does not upload bundles | `fhir/hapi.py` | none |
 
-Streamlit secrets hold the app values. The Sunday workflow `.github/workflows/visitor-cleanup.yml` reads the same Asana and Salesforce names from GitHub Actions secrets. Put `ASANA_SEED_GIDS` and `SF_SEED_IDS` in both places. Those are the owner record ids the cleanup must not close.
+Streamlit secrets hold the app values. `ASANA_SEED_GIDS` must also be a GitHub Actions secret for `.github/workflows/visitor-cleanup.yml`. A seed task whose name was given a `[v:]` prefix is kept only when its gid is in that list. The Sunday job closes old Asana visitor tasks. It does not query Salesforce. `SF_SEED_IDS` is a Streamlit secret used when this page closes a record. The Sunday job does not read it.
 
 `pytest` and `run_program` use a small committed roster. They do not download data and they do not need PostgreSQL, Asana, Salesforce, or Tableau. The public loader does not use that roster.
 

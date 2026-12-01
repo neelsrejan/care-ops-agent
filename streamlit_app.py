@@ -85,9 +85,9 @@ def _integration_fingerprint() -> str:
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def _probes(fingerprint: str) -> list[dict]:
+def _probes(fingerprint: str, visit_id: str) -> list[dict]:
     del fingerprint
-    return live_status()
+    return live_status(visit_id=visit_id)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -137,10 +137,11 @@ def _init_state() -> None:
     st.session_state.setdefault("opened", [])
     st.session_state.setdefault("ledger_session", 0)
     st.session_state.setdefault("ledger_day", 0)
-    if not st.session_state.visit_id:
+    if not str(st.session_state.visit_id).strip():
         import uuid
 
         st.session_state.visit_id = uuid.uuid4().hex
+    st.session_state.visit_id = str(st.session_state.visit_id).strip()
     if st.session_state.pop("explore_request", False):
         st.session_state.free_explore = True
     step = int(st.session_state.step)
@@ -344,12 +345,12 @@ def _render_connections() -> None:
     st.subheader("Required connections")
     st.caption(
         "Asana holds the work plan, Salesforce holds the org, and Tableau Public holds the viz. "
-        "This page only reads them. It does not create tasks."
+        "Week 3 can add one task for this visit. This list shows the owner plan and this visit's tasks."
     )
     gaps = credential_gaps()
     if gaps:
         st.error(public_text(credential_message(gaps)))
-    for row in _probes(_integration_fingerprint()):
+    for row in _probes(_integration_fingerprint(), str(st.session_state.get("visit_id") or "")):
         if row["ok"]:
             st.success(public_text(row["summary"]))
             if row.get("url"):
@@ -558,13 +559,27 @@ def _visit() -> Visit:
     return Visit(str(st.session_state.visit_id), owner=bool(st.session_state.owner))
 
 
+def _day_ledger_file():
+    from care_ops_agent.config import load_settings
+    from care_ops_agent.visits import day_ledger_path
+
+    return day_ledger_path(load_settings().out_dir)
+
+
 def _ledger() -> Ledger:
-    return Ledger(int(st.session_state.ledger_session), int(st.session_state.ledger_day))
+    from care_ops_agent.visits import read_day_creates, utc_today
+
+    return Ledger(
+        int(st.session_state.ledger_session),
+        read_day_creates(_day_ledger_file(), utc_today()),
+    )
 
 
 def _store_ledger(ledger: Ledger) -> None:
+    from care_ops_agent.visits import utc_today, write_day_creates
+
     st.session_state.ledger_session = ledger.session_creates
-    st.session_state.ledger_day = ledger.day_creates
+    write_day_creates(_day_ledger_file(), utc_today(), ledger.day_creates)
 
 
 def _opened() -> list[Tracked]:
@@ -747,12 +762,16 @@ def _render_week_body(week: int, view: dict) -> None:
     _run_action("Resolve this visit", _resolve)
 
 
+def _clear_banner() -> None:
+    st.session_state.banner = ""
+    st.session_state.banner_week = 0
+
+
 def _render_weeks() -> None:
     week = min(max(int(st.session_state.week), 1), 4)
     st.session_state.week = week
-    if int(st.session_state.banner_week) != week:
-        st.session_state.banner = ""
-        st.session_state.banner_week = week
+    if int(st.session_state.banner_week) not in (0, week):
+        _clear_banner()
     spec = WEEKS[week - 1]
     st.progress(week / 4)
     st.caption(f"Week {week} of 4. {spec.title}")
@@ -766,6 +785,7 @@ def _render_weeks() -> None:
     shown = int(st.session_state.shown_week) == week
     if not shown:
         if st.button(spec.show_label, type="primary", key=f"show-{week}"):
+            _clear_banner()
             st.session_state.shown_week = week
             st.rerun()
         return
@@ -775,9 +795,11 @@ def _render_weeks() -> None:
     else:
         _render_week_body(week, view)
     if week > 1 and st.button("Back", key="week-back"):
+        _clear_banner()
         st.session_state.week = week - 1
         st.rerun()
     if spec.next_label and st.button(spec.next_label, type="primary", key="week-next"):
+        _clear_banner()
         st.session_state.week = week + 1
         st.rerun()
     with st.expander("Owner sign-in"):
@@ -808,6 +830,10 @@ def main() -> None:
             key="free_explore",
             help="Leave the steps and use the source, measure, state, and name filters yourself.",
         )
+    seen = st.session_state.get("explore_seen")
+    if seen is not None and bool(seen) != bool(st.session_state.free_explore):
+        _clear_banner()
+    st.session_state.explore_seen = bool(st.session_state.free_explore)
     if st.session_state.free_explore:
         _render_explore()
         return

@@ -121,6 +121,16 @@ class LiveSalesforceClient:
         )
         return {"id": body.get("id") or "", "success": bool(body.get("success"))}
 
+    def get_task(self, record_id: str) -> dict[str, Any]:
+        if not self._access_token:
+            self.login()
+        body = self._send(
+            "GET",
+            f"{self.instance_url}/services/data/v60.0/sobjects/Task/{record_id}",
+            headers={"Authorization": f"Bearer {self._access_token}"},
+        )
+        return {"name": body.get("Subject") or "", "id": record_id}
+
     def complete_task(self, record_id: str) -> dict[str, Any]:
         if not self._access_token:
             self.login()

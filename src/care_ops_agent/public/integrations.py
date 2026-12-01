@@ -110,7 +110,7 @@ def tableau_url() -> str:
     return os.environ[TABLEAU_VAR].strip()
 
 
-def asana_status() -> dict[str, Any]:
+def asana_status(visit_id: str = "") -> dict[str, Any]:
     """Read the Care-gap work plan. Does not create a project or a task."""
     missing = _missing(("ASANA_ACCESS_TOKEN", "ASANA_WORKSPACE_GID"), live_flag="ASANA_BACKEND")
     if missing:
@@ -122,7 +122,7 @@ def asana_status() -> dict[str, Any]:
         os.environ["ASANA_WORKSPACE_GID"].strip(),
     )
     try:
-        status = read_plan(client)
+        status = read_plan(client, visit_id=visit_id)
     except Exception as exc:
         return {"system": "Asana", "ok": False, "summary": _strip_secrets(str(exc)), "url": "", "tasks": []}
     status["system"] = "Asana"
@@ -175,12 +175,12 @@ def tableau_status() -> dict[str, Any]:
     }
 
 
-def live_status() -> list[dict[str, Any]]:
+def live_status(visit_id: str = "") -> list[dict[str, Any]]:
     """Probe each required system that is already configured."""
     gaps = credential_gaps()
     probes = []
     if "Asana" not in gaps:
-        probes.append(asana_status())
+        probes.append(asana_status(visit_id=visit_id))
     if "Salesforce" not in gaps:
         probes.append(salesforce_status())
     if "Tableau Public" not in gaps:

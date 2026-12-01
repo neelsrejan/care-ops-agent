@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
+from pathlib import Path
 
 SESSION_CAP = 6
 DAILY_CAP = 40
@@ -48,15 +50,19 @@ class Ledger:
     day_creates: int = 0
 
 
+def clean_visit_id(session_id: str) -> str:
+    return str(session_id or "").strip()
+
+
 def task_name(session_id: str, title: str) -> str:
-    return f"{PREFIX}{session_id}] {title}"
+    return f"{PREFIX}{clean_visit_id(session_id)}] {title}"
 
 
 def session_of_name(name: str) -> str:
     text = str(name or "")
     if not text.startswith(PREFIX) or "]" not in text:
         return ""
-    return text[len(PREFIX) : text.index("]")]
+    return clean_visit_id(text[len(PREFIX) : text.index("]")])
 
 
 def passcode_matches(typed: str, secret: str) -> bool:
@@ -68,7 +74,7 @@ def passcode_matches(typed: str, secret: str) -> bool:
     return hmac.compare_digest(left, right)
 
 
-def _room_for_create(ledger: Ledger) -> None:
+def _room_for_create(ledger: Ledger, system: str) -> None:
     if ledger.session_creates >= SESSION_CAP:
         raise VisitError(
             "session",
@@ -76,15 +82,11 @@ def _room_for_create(ledger: Ledger) -> None:
             "Use Resolve on week 4 to close them.",
         )
     if ledger.day_creates >= DAILY_CAP - HEADROOM:
-        raise VisitError(
-            "paused",
-            "Asana is paused for today. New records open again tomorrow. "
-            "Resolve on week 4 can still close the records from this visit.",
-        )
+        raise VisitError("paused", paused_message(system))
 
 
-def allow_create(ledger: Ledger) -> None:
-    _room_for_create(ledger)
+def allow_create(ledger: Ledger, system: str) -> None:
+    _room_for_create(ledger, system)
 
 
 def allow_close(record: Tracked, visit: Visit, *, resolve: bool, ledger: Ledger) -> None:
@@ -104,7 +106,7 @@ def allow_close(record: Tracked, visit: Visit, *, resolve: bool, ledger: Ledger)
             "That record belongs to another visit. This visit can only close its own.",
         )
     if not resolve:
-        _room_for_create(ledger)
+        _room_for_create(ledger, _system_label(record.system))
 
 
 def note_create(ledger: Ledger) -> None:
@@ -141,11 +143,41 @@ def select_cleanup(
     return doomed
 
 
+def _system_label(system: str) -> str:
+    return {"asana": "Asana", "salesforce": "Salesforce"}.get(system, system)
+
+
 def paused_message(system: str) -> str:
     return (
-        f"{system} is paused for today. New records open again tomorrow. "
+        f"{_system_label(system)} is paused for today. New records open again tomorrow. "
         "Resolve on week 4 can still close the records from this visit."
     )
+
+
+def utc_today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def day_ledger_path(out_dir: Path) -> Path:
+    return Path(out_dir) / "visit_day_ledger.json"
+
+
+def read_day_creates(path: Path, today: date) -> int:
+    """Creates already counted for this UTC date. A new date starts at zero."""
+    if not path.is_file():
+        return 0
+    try:
+        payload = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return 0
+    if payload.get("date") != today.isoformat():
+        return 0
+    return int(payload.get("day_creates") or 0)
+
+
+def write_day_creates(path: Path, today: date, count: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"date": today.isoformat(), "day_creates": int(count)}) + "\n")
 
 
 def not_configured_message(system: str, names: str) -> str:

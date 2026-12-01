@@ -14,13 +14,14 @@ from care_ops_agent.visits import (
     allow_create,
     note_create,
     select_cleanup,
+    session_of_name,
     task_name,
 )
 
 
 def open_asana(visit: Visit, ledger: Ledger, client: object, project_gid: str, title: str,
                allow_keys: set[str]) -> Tracked:
-    allow_create(ledger)
+    allow_create(ledger, "Asana")
     name = task_name(visit.id, title)
     created = client.create_task({
         "name": name,
@@ -35,7 +36,7 @@ def open_asana(visit: Visit, ledger: Ledger, client: object, project_gid: str, t
 
 
 def open_salesforce(visit: Visit, ledger: Ledger, client: object, title: str, allow_keys: set[str]) -> Tracked:
-    allow_create(ledger)
+    allow_create(ledger, "Salesforce")
     name = task_name(visit.id, title)
     created = client.create_task(name)
     key = str(created.get("id") or "")
@@ -45,14 +46,32 @@ def open_salesforce(visit: Visit, ledger: Ledger, client: object, title: str, al
     return Tracked("salesforce", key, name, visit.id, date.today(), seed=False)
 
 
-def close_one(record: Tracked, visit: Visit, ledger: Ledger, client: object, *, resolve: bool) -> None:
+def close_one(
+    record: Tracked,
+    visit: Visit,
+    ledger: Ledger,
+    client: object,
+    *,
+    resolve: bool,
+    allow_keys: set[str] | None = None,
+) -> None:
+    """Close one record after reading it again, so a renamed seed is refused."""
+    allow = allow_keys or set()
+    name = record.name
+    session_id = record.session_id
+    getter = getattr(client, "get_task", None)
+    if getter is not None:
+        live = getter(record.key) or {}
+        if isinstance(live, dict) and (live.get("name") or live.get("Subject")):
+            name = str(live.get("name") or live.get("Subject"))
+            session_id = session_of_name(name)
     marked = Tracked(
         record.system,
         record.key,
-        record.name,
-        record.session_id,
+        name,
+        session_id,
         record.created_on,
-        seed=record.seed,
+        seed=record.seed or record.key in allow,
     )
     allow_close(marked, visit, resolve=resolve, ledger=ledger)
     client.complete_task(record.key)

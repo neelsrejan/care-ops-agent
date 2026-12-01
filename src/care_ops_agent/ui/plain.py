@@ -100,8 +100,8 @@ def column_titles(source_id: str, measure_id: str) -> dict[str, str]:
 
 
 def chart_label(name: str, state: str) -> str:
-    """Full name, wrapped, with the state on its own line when there is one."""
-    words = str(name or "Unnamed").split()
+    """Full name, wrapped. The state is a last line only when the name does not already end with it."""
+    words = str(name or "Unnamed").split() or ["Unnamed"]
     lines: list[str] = []
     current = ""
     for word in words:
@@ -113,9 +113,15 @@ def chart_label(name: str, state: str) -> str:
             current = trial
     if current:
         lines.append(current)
-    if str(state or "").strip():
-        lines.append(str(state).strip())
+    state_text = str(state or "").strip()
+    if state_text and words[-1].casefold() != state_text.casefold():
+        lines.append(state_text)
     return "\n".join(lines)
+
+
+def opened_task_message(system: str) -> str:
+    """Visitor sentence after a task is created. The record id stays in session state."""
+    return f"A task is open in {system} for this visit."
 
 
 def closed_sentence(systems: list[str]) -> str:

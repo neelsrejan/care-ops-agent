@@ -36,6 +36,7 @@ from care_ops_agent.ui.plain import (
     chart_label,
     closed_sentence,
     column_titles,
+    opened_task_message,
     owner_setup_caption,
     safe_prose,
     tableau_unlinked_message,
@@ -148,6 +149,8 @@ def _init_state() -> None:
     st.session_state.setdefault("action_notes", {})
     st.session_state.setdefault("finished", False)
     st.session_state.setdefault("closed_summary", "")
+    st.session_state.setdefault("download_note", "")
+    st.session_state.setdefault("download_week", 0)
     st.session_state.setdefault("ledger_session", 0)
     st.session_state.setdefault("ledger_day", 0)
     if not str(st.session_state.visit_id).strip():
@@ -225,7 +228,7 @@ def _banner() -> None:
     st.markdown(
         """
         <style>
-          .block-container { padding-top: 1.2rem; }
+          .block-container { padding-top: 4.5rem; }
           div[data-testid="stMarkdown"]:has(.banner-mark) {
             background: #0B3A5B;
             color: #F7F5F2;
@@ -363,9 +366,12 @@ def _render_table(rows: list[dict], *, source_id: str, measure_id: str) -> None:
             frame.to_csv(index=False).encode(),
             file_name=file_name,
             mime="text/csv",
+            on_click=_mark_download,
+            args=(file_name,),
         )
     with note:
         st.caption(f"Saves {file_name} with the {len(frame)} {noun} shown above.")
+    _show_download_note()
 
 
 def _row_noun(source_id: str, count: int) -> str:
@@ -709,8 +715,7 @@ def _add_asana(title: str) -> str:
     )
     _store_ledger(ledger)
     _remember(record)
-    link = record.key
-    return f"Asana task {link} is open for this visit."
+    return opened_task_message("Asana")
 
 
 def _salesforce_client():
@@ -740,7 +745,7 @@ def _add_salesforce(title: str) -> str:
     )
     _store_ledger(ledger)
     _remember(record)
-    return f"Salesforce task {record.key} is open for this visit."
+    return opened_task_message("Salesforce")
 
 
 def _resolve() -> str:
@@ -805,12 +810,15 @@ def _render_week_body(week: int, view: dict) -> None:
                 ),
                 file_name="care_gap_review.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                on_click=_mark_download,
+                args=("care_gap_review.xlsx",),
             )
         with note:
             st.caption(
                 f"Saves care_gap_review.xlsx with the {len(records)} places furthest behind "
                 "and the same column names as the table."
             )
+        _show_download_note()
         title = view["definition"]["measure_label"]
         _run_action("Add an Asana task", "asana", lambda: _add_asana(title))
         _show_note("asana")
@@ -835,10 +843,23 @@ def _render_week_body(week: int, view: dict) -> None:
         st.rerun()
 
 
+def _mark_download(file_name: str) -> None:
+    st.session_state.download_note = f"Started {file_name}."
+    st.session_state.download_week = int(st.session_state.week)
+
+
+def _show_download_note() -> None:
+    note = str(st.session_state.get("download_note") or "")
+    if note and int(st.session_state.get("download_week") or 0) == int(st.session_state.week):
+        st.caption(note)
+
+
 def _clear_banner() -> None:
     st.session_state.banner = ""
     st.session_state.banner_week = 0
     st.session_state.action_notes = {}
+    st.session_state.download_note = ""
+    st.session_state.download_week = 0
 
 
 def _render_focus(rows: list[dict]) -> None:
@@ -888,7 +909,7 @@ def _render_weeks() -> None:
             st.write(f"**{term}.** {meaning}")
     if st.session_state.banner and int(st.session_state.banner_week) == week:
         st.info(st.session_state.banner)
-    shown = int(st.session_state.shown_week) == week
+    shown = int(st.session_state.shown_week) >= week
     if not shown:
         if st.button(spec.show_label, type="primary", key=f"show-{week}"):
             _clear_banner()

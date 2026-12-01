@@ -36,6 +36,7 @@ from care_ops_agent.ui.plain import (
     chart_label,
     closed_sentence,
     column_titles,
+    group_large_counts,
     opened_task_message,
     owner_setup_caption,
     safe_prose,
@@ -149,6 +150,7 @@ def _init_state() -> None:
     st.session_state.setdefault("action_notes", {})
     st.session_state.setdefault("finished", False)
     st.session_state.setdefault("closed_summary", "")
+    st.session_state.setdefault("created_systems", [])
     st.session_state.setdefault("download_note", "")
     st.session_state.setdefault("download_week", 0)
     st.session_state.setdefault("ledger_session", 0)
@@ -232,13 +234,14 @@ def _banner() -> None:
           div[data-testid="stMarkdown"]:has(.banner-mark) {
             background: #0B3A5B;
             color: #F7F5F2;
-            padding: 0.7rem 1rem;
+            padding: 0.85rem 1rem 1.35rem;
             border-radius: 6px;
             margin-bottom: 0.8rem;
           }
           div[data-testid="stMarkdown"]:has(.banner-mark) p {
             color: #F7F5F2;
             margin: 0;
+            line-height: 1.5;
             white-space: normal;
           }
           .banner-mark { display: none; }
@@ -282,28 +285,37 @@ def _data_error(message: str) -> None:
     st.error(visitor_data_message())
 
 
-def _render_metrics(summary: dict) -> None:
-    pooled = ""
+def _render_metrics(summary: dict, *, source_id: str, measure_id: str) -> None:
+    noun = {"hrsa_uds": "Health centers", "cms_stars": "Contracts", "cdc_places": "Counties"}.get(
+        source_id, "Places"
+    )
+    pooled_label = "Total patients"
+    if measure_id == "diabetes_poor_control":
+        pooled_label = "Total patients with poor control"
+    pooled = "—"
     if summary.get("pooled_numerator") is not None:
-        pooled = f"{summary['pooled_numerator']:.0f} / {summary['pooled_denominator']:.0f}"
+        pooled = (
+            f"{int(round(float(summary['pooled_numerator']))):,} of "
+            f"{int(round(float(summary['pooled_denominator']))):,}"
+        )
     columns = st.columns(4)
     columns[0].metric(
-        "Comparator",
+        "National rate",
         _percent(summary["comparator"]) or "—",
-        help="Percent. Computed in Python from the loaded rows. It stays national when the table is filtered.",
+        help="Percent. It stays the national figure when the table is filtered.",
     )
-    columns[1].metric("Entities with a rate", f"{summary['n_with_rate']} / {summary['n_entities']}")
+    columns[1].metric(f"{noun} with a rate", f"{summary['n_with_rate']} / {summary['n_entities']}")
     columns[2].metric(f"Worse by ≥ {summary['threshold_pp']:.0f} points", summary["n_worse"])
-    columns[3].metric("Pooled counts", pooled or "—")
+    columns[3].metric(pooled_label, pooled)
 
 
 def _render_note(view: dict) -> None:
     note = view["note"]
-    st.write(note["text"])
+    st.write(group_large_counts(note["text"]))
     if note["fidelity"]["ok"]:
-        st.caption(f"Numeric fidelity check passed ({note['backend']}).")
+        st.caption("Numbers checked against the source data.")
     else:
-        st.warning("Numeric fidelity check failed. The note was not shown as verified.")
+        st.warning("A number in the note did not match the source data.")
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -339,7 +351,7 @@ def _render_chart(rows: list[dict]) -> None:
                 alt.Tooltip("name:N", title="Name"),
                 alt.Tooltip("state:N", title="State"),
                 alt.Tooltip("rate_percent:Q", title="Rate (%)"),
-                alt.Tooltip("gap_pp:Q", title="Gap vs comparator (points)"),
+                alt.Tooltip("gap_pp:Q", title="Gap vs national rate (points)"),
             ],
         )
         .properties(height=max(240, 56 * len(frame)))
@@ -347,7 +359,7 @@ def _render_chart(rows: list[dict]) -> None:
     st.altair_chart(chart, width="stretch")
     noun = "bar" if len(frame) == 1 else "bars"
     st.caption(
-        f"{len(frame)} {noun}. Length is how many points worse than the national comparator."
+        f"{len(frame)} {noun}. Length is how many points worse than the national rate."
     )
 
 
@@ -518,7 +530,7 @@ def _render_step_body(step_id: str, view: dict | None, rows: list[dict]) -> None
     if step_id == "national":
         st.subheader(view["definition"]["measure_label"])
         _hrsa_note(source_id, measure_id)
-        _render_metrics(summary)
+        _render_metrics(summary, source_id=source_id, measure_id=measure_id)
         _render_note(view)
         return
     if step_id == "gaps":
@@ -534,7 +546,7 @@ def _render_step_body(step_id: str, view: dict | None, rows: list[dict]) -> None
         state, search = _slice_controls(rows)
         shown = filter_rows(rows, state=state, search=search)
         if state != "All" or search.strip():
-            st.caption("The comparator stays national. This table is the slice you picked.")
+            st.caption("The national rate stays the same. This table is the slice you picked.")
         if not shown:
             st.info("No rows match this slice.")
         _render_table(shown, source_id=source_id, measure_id=measure_id)
@@ -554,9 +566,9 @@ def _render_step_body(step_id: str, view: dict | None, rows: list[dict]) -> None
         columns[2].metric("Gap (points)", "—" if gap is None else gap)
         st.write(note["text"])
         if note["fidelity"]["ok"]:
-            st.caption(f"Numeric fidelity check passed ({note['backend']}).")
+            st.caption("Numbers checked against the source data.")
         else:
-            st.warning("Numeric fidelity check failed. The recommendation was not shown as verified.")
+            st.warning("A number in the note did not match the source data.")
         _render_connections()
 
 
@@ -591,9 +603,13 @@ def _render_explore() -> None:
     st.subheader(view["definition"]["measure_label"])
     st.caption(direction_sentence(st.session_state.source_id, st.session_state.measure_id))
     _hrsa_note(st.session_state.source_id, st.session_state.measure_id)
-    _render_metrics(view["summary"])
+    _render_metrics(
+        view["summary"],
+        source_id=st.session_state.source_id,
+        measure_id=st.session_state.measure_id,
+    )
     if state != "All":
-        st.caption("The comparator stays national. The table is filtered.")
+        st.caption("The national rate stays the same. The table is filtered.")
     _render_note(view)
     _render_chart(shown)
     _render_table(shown, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
@@ -651,6 +667,10 @@ def _remember(record: Tracked) -> None:
         "name": record.name,
         "session_id": record.session_id,
     })
+    created = [str(item) for item in st.session_state.created_systems]
+    if record.system not in created:
+        created.append(record.system)
+    st.session_state.created_systems = created
 
 
 def _say(text: str) -> None:
@@ -664,8 +684,14 @@ def _remember_note(slot: str, text: str) -> None:
     st.session_state.action_notes = notes
 
 
+def _has_open(system: str) -> bool:
+    return any(str(item.get("system")) == system for item in st.session_state.opened)
+
+
 def _show_note(slot: str) -> None:
     text = (st.session_state.action_notes or {}).get(slot) or ""
+    if not text and slot in {"asana", "salesforce"} and _has_open(slot):
+        text = opened_task_message("Asana" if slot == "asana" else "Salesforce")
     if text:
         st.info(text)
 
@@ -777,7 +803,11 @@ def _render_week_body(week: int, view: dict) -> None:
     if week == 1:
         st.subheader(view["definition"]["measure_label"])
         _hrsa_note(st.session_state.source_id, st.session_state.measure_id)
-        _render_metrics(summary)
+        _render_metrics(
+            summary,
+            source_id=st.session_state.source_id,
+            measure_id=st.session_state.measure_id,
+        )
         _render_note(view)
         _render_chart(rows)
         state, search = _slice_controls(rows)
@@ -831,7 +861,8 @@ def _render_week_body(week: int, view: dict) -> None:
         st.link_button("Open the Tableau Public chart", tableau)
     else:
         st.write(tableau_unlinked_message())
-    _render_note(view)
+    if not (st.session_state.closed_summary and not st.session_state.opened):
+        st.write("Resolve closes only the tasks this visit opened. The owner's list stays as it is.")
     _run_action("Resolve this visit", "resolve", _resolve)
     with st.container():
         _show_note("resolve")
@@ -880,12 +911,16 @@ def _render_focus(rows: list[dict]) -> None:
 
 
 def _render_finish() -> None:
+    created = [str(item) for item in st.session_state.created_systems]
+    still_open = {str(item.get("system")) for item in st.session_state.opened}
     st.subheader("You finished the four weeks")
-    st.write("Week 1 showed where care looks worse than the country.")
-    st.write("Week 2 kept the five places furthest behind.")
-    st.write("Week 3 offered the spreadsheet and, when connected, a task for this visit.")
-    st.write("Week 4 was the close for this visit.")
-    st.write(st.session_state.closed_summary or "No tasks from this visit were closed.")
+    st.write("You looked at where care is worse than the national rate, then the five places furthest behind.")
+    if created and not still_open:
+        st.write("You opened a task for this visit and then closed it. The owner's list was left as it is.")
+    elif created:
+        st.write("You opened a task for this visit. It is still open.")
+    else:
+        st.write("No task was opened, and no task from this visit was closed.")
     st.write("Next, read how the measures are built, or look at the source.")
     st.link_button("Academy", "https://neelsrejan.github.io/care-ops-agent/")
     st.link_button("Source repository", "https://github.com/neelsrejan/care-ops-agent")

@@ -93,7 +93,7 @@ def column_titles(source_id: str, measure_id: str) -> dict[str, str]:
         "id": id_label,
         "state": "State",
         "rate_percent": "Rate (%)",
-        "gap_pp": "Gap vs comparator (points)",
+        "gap_pp": "Gap vs national rate (points)",
         "numerator": numerator,
         "denominator": denominator,
     }
@@ -117,6 +117,18 @@ def chart_label(name: str, state: str) -> str:
     if state_text and words[-1].casefold() != state_text.casefold():
         lines.append(state_text)
     return "\n".join(lines)
+
+
+def group_large_counts(text: str) -> str:
+    """Show large whole counts with separators. Years and percents stay as written."""
+
+    def replace(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        if "." in raw or len(raw) < 5:
+            return raw
+        return f"{int(raw):,}"
+
+    return re.sub(r"\d+(?:\.\d+)?", replace, str(text or ""))
 
 
 def opened_task_message(system: str) -> str:

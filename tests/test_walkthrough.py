@@ -137,6 +137,7 @@ def test_visitor_copy_hides_field_codes_and_secret_names():
     from care_ops_agent.export.sheet import table_xlsx
     from care_ops_agent.ui.plain import (
         chart_label,
+        group_large_counts,
         opened_task_message,
         closed_sentence,
         column_titles,
@@ -175,7 +176,7 @@ def test_visitor_copy_hides_field_codes_and_secret_names():
     assert "Nothing was created" not in unavailable
     titles = column_titles("hrsa_uds", "diabetes_poor_control")
     assert titles["rate_percent"] == "Rate (%)"
-    assert titles["gap_pp"] == "Gap vs comparator (points)"
+    assert titles["gap_pp"] == "Gap vs national rate (points)"
     assert titles["numerator"] == "Poor-control patients"
     assert "status" not in titles
     label = chart_label("MINISTRY OF HEALTH AND ENVIRONMENT", "MH")
@@ -188,6 +189,8 @@ def test_visitor_copy_hides_field_codes_and_secret_names():
     opened = opened_task_message("Asana")
     assert opened == "A task is open in Asana for this visit."
     assert not any(character.isdigit() for character in opened)
+    grouped = group_large_counts("Total patients with poor control: 695520 of 2667992.")
+    assert grouped == "Total patients with poor control: 695,520 of 2,667,992."
     book = load_workbook(BytesIO(table_xlsx([
         {"name": "Cedar", "id": "1", "state": "TX", "rate_percent": 55, "gap_pp": 15.5,
          "numerator": 55, "denominator": 100, "status": ""},

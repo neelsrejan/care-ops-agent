@@ -13,16 +13,16 @@ from care_ops_agent.public.narrate import public_note
 _CAVEAT = {
     "hrsa_uds": (
         "Counts come from the health-center total columns. The rate is computed in this project. "
-        "A fractional numerator is HRSA's weighted chart-sample estimate, and this sentence rounds it. "
+        "HRSA weights a sample of charts, so a count is sometimes between two whole numbers. This page rounds it. "
         "Diabetes counts poor glycemic status or a missing test, so a higher rate is a wider gap. "
         "This is not certified HEDIS and it is not a chart this project reviewed."
     ),
     "cms_stars": (
-        "Each contract value is the percent CMS published. The comparator is the unweighted mean "
+        "Each contract value is the percent CMS published. The national rate is the unweighted mean "
         "of contracts that reported a number. This project did not recompute the measure from claims."
     ),
     "cdc_places": (
-        "County values are CDC model-based prevalence estimates. The comparator is the "
+        "County values are CDC model-based prevalence estimates. The national rate is the "
         "adult-population-weighted mean. This project did not recompute the small-area model."
     ),
 }
@@ -45,6 +45,7 @@ def build_view(con: psycopg.Connection, source_id: str, measure_id: str) -> dict
         "measure_label": spec["label"],
         "caveat": _CAVEAT[source_id],
         "year": _YEAR[source_id],
+        "measure_id": measure_id,
     }
     note = public_note(result, definition)
     return {

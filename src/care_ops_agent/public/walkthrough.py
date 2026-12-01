@@ -142,9 +142,9 @@ def measure_for(focus_id: str, source_id: str) -> str:
 def direction_sentence(source_id: str, measure_id: str) -> str:
     direction = catalog.MEASURES[source_id][measure_id]["direction"]
     if direction == "lower_better":
-        return "On this measure a higher rate is worse. The gap is this rate minus the comparator."
+        return "On this measure a higher rate is worse. The gap is this rate minus the national rate."
     if direction == "higher_better":
-        return "On this measure a higher rate is better. The gap is the comparator minus this rate."
+        return "On this measure a higher rate is better. The gap is the national rate minus this rate."
     raise ValueError(direction)
 
 

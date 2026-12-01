@@ -32,8 +32,8 @@ WEEKS: tuple[Week, ...] = (
     Week(
         2,
         "Decide where to look",
-        "The longest bar is the widest gap. A PDSA cycle starts by naming that place, "
-        "then checks whether the gap is real care or a thin count.",
+        "Week 1 ranked a long list. This week keeps the five places furthest behind "
+        "and names the one to open work on.",
         "Show me who is furthest behind",
         "Next: Do the work",
         (

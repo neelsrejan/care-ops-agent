@@ -36,12 +36,12 @@ from care_ops_agent.ui.plain import (
     chart_label,
     closed_sentence,
     column_titles,
-    gloss_text,
     owner_setup_caption,
     safe_prose,
     tableau_unlinked_message,
     visitor_connections_note,
     visitor_count_note,
+    visitor_data_message,
     visitor_unavailable,
 )
 from care_ops_agent.ui.weeks import WEEKS
@@ -275,11 +275,8 @@ def _load_view():
 
 
 def _data_error(message: str) -> None:
-    st.error(public_text(message))
-    st.info(
-        "If the published tables are missing, run `python -m care_ops_agent.public.load` "
-        "with CARE_OPS_PG_DSN set."
-    )
+    del message
+    st.error(visitor_data_message())
 
 
 def _render_metrics(summary: dict) -> None:
@@ -357,12 +354,28 @@ def _render_table(rows: list[dict], *, source_id: str, measure_id: str) -> None:
     keep = [key for key in titles if key in frame.columns]
     frame = frame[keep].rename(columns=titles)
     st.dataframe(frame, width="stretch", hide_index=True)
-    st.download_button(
-        "Download this table",
-        frame.to_csv(index=False).encode(),
-        file_name=f"{source_id}_{measure_id}.csv",
-        mime="text/csv",
-    )
+    file_name = f"{source_id}_{measure_id}.csv"
+    noun = _row_noun(source_id, len(frame))
+    download, note = st.columns([1, 2])
+    with download:
+        st.download_button(
+            "Download this table",
+            frame.to_csv(index=False).encode(),
+            file_name=file_name,
+            mime="text/csv",
+        )
+    with note:
+        st.caption(f"Saves {file_name} with the {len(frame)} {noun} shown above.")
+
+
+def _row_noun(source_id: str, count: int) -> str:
+    if source_id == "cms_stars":
+        word = "contract"
+    elif source_id == "cdc_places":
+        word = "county"
+    else:
+        word = "health center"
+    return word if count == 1 else f"{word}s"
 
 
 def _render_connections() -> None:
@@ -750,7 +763,6 @@ def _resolve() -> str:
     st.session_state.opened = []
     sentence = closed_sentence(closed)
     st.session_state.closed_summary = sentence
-    st.session_state.finished = True
     return sentence
 
 
@@ -768,10 +780,8 @@ def _render_week_body(week: int, view: dict) -> None:
         _render_table(shown, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
         return
     if week == 2:
-        st.markdown("**On this page.** Who is furthest behind, then the four-step cycle.")
-        _render_chart(rows)
-        note = recommendation_note(summary, rows, view["definition"])
-        st.write(gloss_text(note["text"]))
+        st.markdown("**On this page.** The five places furthest behind. Week 1 showed the longer list.")
+        _render_focus(rows)
         st.subheader("The improvement cycle")
         st.write(
             "Plan: name the place furthest behind. "
@@ -783,17 +793,24 @@ def _render_week_body(week: int, view: dict) -> None:
     if week == 3:
         st.markdown("**On this page.** Spreadsheet, Asana, Salesforce.")
         records = table_records(widest_rows(rows, limit=CHART_LIMIT))
-        st.download_button(
-            "Download the Excel review",
-            table_xlsx(
-                records,
-                title=view["definition"]["measure_label"],
-                source_id=st.session_state.source_id,
-                measure_id=st.session_state.measure_id,
-            ),
-            file_name="care_gap_review.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
+        download, note = st.columns([1, 2])
+        with download:
+            st.download_button(
+                "Download the Excel review",
+                table_xlsx(
+                    records,
+                    title=view["definition"]["measure_label"],
+                    source_id=st.session_state.source_id,
+                    measure_id=st.session_state.measure_id,
+                ),
+                file_name="care_gap_review.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        with note:
+            st.caption(
+                f"Saves care_gap_review.xlsx with the {len(records)} places furthest behind "
+                "and the same column names as the table."
+            )
         title = view["definition"]["measure_label"]
         _run_action("Add an Asana task", "asana", lambda: _add_asana(title))
         _show_note("asana")
@@ -808,7 +825,7 @@ def _render_week_body(week: int, view: dict) -> None:
         st.write(tableau_unlinked_message())
     _render_note(view)
     _run_action("Resolve this visit", "resolve", _resolve)
-    if not st.session_state.finished:
+    with st.container():
         _show_note("resolve")
     if st.button("Finish the story", type="primary", key="finish-story"):
         st.session_state.finished = True
@@ -816,15 +833,6 @@ def _render_week_body(week: int, view: dict) -> None:
             st.session_state.closed_summary = "No tasks from this visit were closed."
         _clear_banner()
         st.rerun()
-    if st.session_state.finished:
-        st.subheader("You finished the four weeks")
-        st.write(
-            "You saw where care looks worse than the country, which place is furthest behind, "
-            "and the spreadsheet for that review."
-        )
-        st.write(st.session_state.closed_summary or "No tasks from this visit were closed.")
-        st.link_button("Academy", "https://neelsrejan.github.io/care-ops-agent/")
-        st.link_button("Source repository", "https://github.com/neelsrejan/care-ops-agent")
 
 
 def _clear_banner() -> None:
@@ -833,7 +841,39 @@ def _clear_banner() -> None:
     st.session_state.action_notes = {}
 
 
+def _render_focus(rows: list[dict]) -> None:
+    """Five names and their gaps. Week 1 already showed the longer bar chart."""
+    records = table_records(widest_rows(rows, limit=5))
+    if not records:
+        st.write("No place has a gap on this measure.")
+        return
+    worst = records[0]
+    where = f" in {worst['state']}" if worst.get("state") else ""
+    st.write(
+        f"What's new: these are the five furthest behind, not the longer week 1 list. "
+        f"{worst['name']}{where} is first, {worst['gap_pp']} points worse than the national rate."
+    )
+    for record in records:
+        state = f" ({record['state']})" if record.get("state") else ""
+        st.write(f"**{record['name']}**{state}: {record['gap_pp']} points")
+
+
+def _render_finish() -> None:
+    st.subheader("You finished the four weeks")
+    st.write("Week 1 showed where care looks worse than the country.")
+    st.write("Week 2 kept the five places furthest behind.")
+    st.write("Week 3 saved the spreadsheet and opened the tasks for this visit.")
+    st.write("Week 4 closed this visit.")
+    st.write(st.session_state.closed_summary or "No tasks from this visit were closed.")
+    st.write("Next, read how the measures are built, or look at the source.")
+    st.link_button("Academy", "https://neelsrejan.github.io/care-ops-agent/")
+    st.link_button("Source repository", "https://github.com/neelsrejan/care-ops-agent")
+
+
 def _render_weeks() -> None:
+    if st.session_state.finished:
+        _render_finish()
+        return
     week = min(max(int(st.session_state.week), 1), 4)
     st.session_state.week = week
     if int(st.session_state.banner_week) not in (0, week):
@@ -882,8 +922,8 @@ def main() -> None:
     _apply_secrets()
     try:
         require_hosted_dsn()
-    except HostedDatabaseRequired as exc:
-        st.error(str(exc))
+    except HostedDatabaseRequired:
+        st.error(visitor_data_message())
         st.stop()
     _init_state()
     _banner()

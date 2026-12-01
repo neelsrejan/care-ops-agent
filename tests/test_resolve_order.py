@@ -56,3 +56,49 @@ def test_resolve_does_not_close_asana_when_salesforce_is_missing(monkeypatch, tm
     assert calls == []
     assert app.session_state["finished"] is False
     assert [row["key"] for row in app.session_state["opened"]] == ["T1", "S1"]
+
+
+def _visible(app) -> str:
+    chunks = []
+    for name in ("markdown", "text", "caption", "info", "subheader"):
+        for item in getattr(app, name, []):
+            chunks.append(str(getattr(item, "value", "")))
+    return "\n".join(chunks)
+
+
+def test_finish_replaces_week_four(monkeypatch, tmp_path):
+    monkeypatch.setenv("CARE_OPS_OUT", str(tmp_path))
+    monkeypatch.delenv("ASANA_BACKEND", raising=False)
+    monkeypatch.delenv("SALESFORCE_BACKEND", raising=False)
+
+    def page() -> None:
+        import streamlit as st
+        import streamlit_app as app
+
+        app._load_view = lambda: (
+            {
+                "note": {"text": "Numeric note.", "fidelity": {"ok": True}, "backend": "deterministic"},
+                "rows": [],
+                "summary": {},
+                "definition": {"measure_label": "Diabetes"},
+                "source": {},
+            },
+            None,
+        )
+        st.session_state.visit_id = "abc123"
+        app._init_state()
+        st.session_state.week = 4
+        st.session_state.shown_week = 4
+        st.session_state.closed_summary = "Closed the Asana task you created. The owner's original list was left as it is."
+        app._render_weeks()
+
+    app = AppTest.from_function(page, default_timeout=30).run()
+    assert not app.exception
+    next(item for item in app.button if item.label == "Finish the story").click()
+    app = app.run()
+    assert not app.exception
+    shown = _visible(app)
+    assert "You finished the four weeks" in shown
+    assert "Week 4 of 4" not in shown
+    assert "Close the loop" not in shown
+    assert shown.count("Closed the Asana task you created.") == 1

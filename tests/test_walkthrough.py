@@ -143,11 +143,14 @@ def test_visitor_copy_hides_field_codes_and_secret_names():
         tableau_unlinked_message,
         visitor_connections_note,
         visitor_count_note,
+        visitor_data_message,
         visitor_unavailable,
     )
     from openpyxl import load_workbook
     from io import BytesIO
 
+    assert "CARE_OPS" not in visitor_data_message()
+    assert "DATABASE_URL" not in visitor_data_message()
     note = visitor_count_note("diabetes_poor_control")
     assert note.startswith("The public file gives counts")
     assert "T7_" not in note
@@ -183,6 +186,7 @@ def test_visitor_copy_hides_field_codes_and_secret_names():
     headers = [cell.value for cell in next(book.active.iter_rows(max_row=1))]
     assert headers[3] == "Rate (%)"
     assert "status" not in headers
+    assert all("_" not in str(header) for header in headers)
     assert closed_sentence(["asana", "salesforce"]) == (
         "Closed the Asana task you created and the Salesforce task you created. "
         "The owner's original list was left as it is."

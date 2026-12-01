@@ -38,7 +38,7 @@ class LiveSalesforceClient:
     """OAuth password grant against a Developer Edition org. Not used unless configured."""
 
     def __init__(self, username: str, password: str, security_token: str,
-                 client_id: str, client_secret: str, login_url: str = LOGIN_URL):
+                 client_id: str, client_secret: str, login_url: str = LOGIN_URL, transport: Any = None):
         missing = [
             name for name, value in (
                 ("SF_USERNAME", username),
@@ -58,11 +58,31 @@ class LiveSalesforceClient:
         self.login_url = login_url.rstrip("/")
         self.instance_url = ""
         self._access_token = ""
+        self.transport = transport
 
-    def login(self) -> dict[str, str]:
+    def _send(self, method: str, url: str, *, json: dict | None = None, data: dict | None = None,
+              params: dict | None = None, headers: dict | None = None) -> dict:
+        if self.transport is not None:
+            body = self.transport.send(method, url, headers=headers, json=json, data=data, params=params)
+            if isinstance(body, dict) and body.get("error"):
+                raise SalesforceNotConfigured("Salesforce refused the login.")
+            return body
         import httpx
 
-        response = httpx.post(
+        try:
+            response = httpx.request(
+                method, url, headers=headers, json=json, data=data, params=params, timeout=20.0,
+            )
+            response.raise_for_status()
+        except Exception as exc:
+            raise SalesforceNotConfigured("Salesforce did not respond. Nothing was changed.") from exc
+        if not response.content:
+            return {}
+        return response.json()
+
+    def login(self) -> dict[str, str]:
+        body = self._send(
+            "POST",
             f"{self.login_url}/services/oauth2/token",
             data={
                 "grant_type": "password",
@@ -71,10 +91,7 @@ class LiveSalesforceClient:
                 "username": self.username,
                 "password": self.password + self.security_token,
             },
-            timeout=30.0,
         )
-        response.raise_for_status()
-        body = response.json()
         self.instance_url = body["instance_url"]
         self._access_token = body["access_token"]
         return {"instance_url": self.instance_url}
@@ -92,6 +109,28 @@ class LiveSalesforceClient:
         )
         response.raise_for_status()
         return response.json()
+
+    def create_task(self, subject: str) -> dict[str, Any]:
+        if not self._access_token:
+            self.login()
+        body = self._send(
+            "POST",
+            f"{self.instance_url}/services/data/v60.0/sobjects/Task",
+            headers={"Authorization": f"Bearer {self._access_token}"},
+            json={"Subject": subject, "Status": "Not Started", "Priority": "Normal"},
+        )
+        return {"id": body.get("id") or "", "success": bool(body.get("success"))}
+
+    def complete_task(self, record_id: str) -> dict[str, Any]:
+        if not self._access_token:
+            self.login()
+        self._send(
+            "PATCH",
+            f"{self.instance_url}/services/data/v60.0/sobjects/Task/{record_id}",
+            headers={"Authorization": f"Bearer {self._access_token}"},
+            json={"Status": "Completed"},
+        )
+        return {"id": record_id, "completed": True}
 
 
 def salesforce_client_from_env(crm: dict[str, list[dict[str, Any]]]) -> OfflineSalesforceClient | LiveSalesforceClient:

@@ -71,14 +71,35 @@ class OfflineAsanaClient:
 
 
 class LiveAsanaClient:
-    """Thin REST wrapper. Constructed only when a token is present. Not used by default."""
+    """Thin REST wrapper. Constructed only when a token is present. Not used by default.
 
-    def __init__(self, token: str, workspace_gid: str, base: str = ASANA_API):
+    ``transport.send(method, url, headers, json, params)`` replaces httpx in tests.
+    """
+
+    def __init__(self, token: str, workspace_gid: str, base: str = ASANA_API, transport: Any = None):
         if not token or not workspace_gid:
             raise AsanaNotConfigured("ASANA_ACCESS_TOKEN and ASANA_WORKSPACE_GID are both required")
         self._token = token
         self.workspace_gid = workspace_gid
         self.base = base.rstrip("/")
+        self.transport = transport
+
+    def _send(self, method: str, path: str, *, json: dict | None = None, params: dict | None = None) -> dict:
+        url = f"{self.base}{path}"
+        headers = self._headers()
+        if self.transport is not None:
+            body = self.transport.send(method, url, headers=headers, json=json, params=params)
+            if body.get("errors"):
+                raise AsanaNotConfigured("Asana refused the request.")
+            return body
+        import httpx
+
+        try:
+            response = httpx.request(method, url, headers=headers, json=json, params=params, timeout=20.0)
+            response.raise_for_status()
+        except Exception as exc:
+            raise AsanaNotConfigured("Asana did not respond. Nothing was changed.") from exc
+        return response.json()
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}
@@ -126,12 +147,10 @@ class LiveAsanaClient:
     def list_tasks(self, project_gid: str) -> list[dict[str, Any]]:
         return self._paginate(
             f"/projects/{project_gid}/tasks",
-            {"opt_fields": "name,completed,permalink_url", "limit": 100},
+            {"opt_fields": "name,completed,permalink_url,created_at", "limit": 100},
         )
 
     def create_task(self, task: dict[str, Any]) -> dict[str, Any]:
-        import httpx
-
         payload: dict[str, Any] = {
             "name": task["name"],
             "workspace": self.workspace_gid,
@@ -141,14 +160,10 @@ class LiveAsanaClient:
             payload["due_on"] = task["due_on"]
         if task.get("project_gid"):
             payload["projects"] = [task["project_gid"]]
-        response = httpx.post(
-            f"{self.base}/tasks",
-            headers=self._headers(),
-            json={"data": payload},
-            timeout=30.0,
-        )
-        response.raise_for_status()
-        return response.json()["data"]
+        return self._send("POST", "/tasks", json={"data": payload})["data"]
+
+    def complete_task(self, gid: str) -> dict[str, Any]:
+        return self._send("PUT", f"/tasks/{gid}", json={"data": {"completed": True}})["data"]
 
 
 def asana_client_from_env(folder: Path) -> OfflineAsanaClient | LiveAsanaClient:

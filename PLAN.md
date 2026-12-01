@@ -110,6 +110,10 @@ care_ops_agent/
 ├─ tests/ (20 tests) · snapshots/ session-N.zip
 ```
 
+## 7b. Hosted weekly arc (2026-12-01)
+
+The public Streamlit page is four weeks over the real HRSA, CMS, and CDC rows. Week 1 shows the rates. Week 2 ranks the gaps and states the PDSA line. Week 3 downloads an Excel file of those rows and, when secrets are set, creates one Asana task and one Salesforce task tagged with the visit. Week 4 links the Tableau Public chart and Resolve closes only that visit's records. A Sunday Action closes visit records older than 7 days and refuses the owner seed list. FHIR upload stays blocked. The offline CSV clients remain the CI path.
+
 ## 8. Sessions (10; S1–S4 built 2026-11-03)
 **Sprint 1**
 - **S1 — PRD, roadmap, backlog, skeleton. DONE.** Outcome-framed PRD with Gherkin stories; ROADMAP v0; portable backlog CSV + Asana import CSV; config/llm/guard; CI. *Success:* tests green; guard rejects a planted number. ✔

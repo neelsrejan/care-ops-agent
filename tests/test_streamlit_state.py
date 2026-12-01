@@ -109,14 +109,21 @@ def _box(app, label: str):
     return next(item for item in app.selectbox if item.label == label)
 
 
-def test_choices_persist_across_steps_and_free_explore(monkeypatch):
-    """A non-default source, measure, state, and name survive two steps and Free explore."""
+def _toggle(app, value: bool):
+    next(item for item in app.toggle if item.label == "Free explore").set_value(value)
+    return _run(app)
+
+
+def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
+    """Walk all four weeks. A state chosen on week 1 survives the next two weeks and Free explore."""
     from streamlit.testing.v1 import AppTest
 
     dsn = _dsn()
     monkeypatch.setenv("CARE_OPS_ALLOW_LOCAL", "1")
     monkeypatch.setenv("CARE_OPS_PG_DSN", dsn)
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("ASANA_BACKEND", raising=False)
+    monkeypatch.delenv("SALESFORCE_BACKEND", raising=False)
     try:
         psycopg.connect(dsn, connect_timeout=3).close()
     except Exception:
@@ -124,52 +131,39 @@ def test_choices_persist_across_steps_and_free_explore(monkeypatch):
     _load_fixture(dsn)
 
     app = _run(AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=90))
-    toggle = next(item for item in app.toggle if item.label == "Free explore")
-    toggle.set_value(True)
-    app = _run(app)
-
-    _box(app, "Source").select("cdc_places")
-    app = _run(app)
-    _box(app, "Measure").select("mammography")
-    app = _run(app)
+    assert "Week 1 of 4" in _visible(app)
+    app = _click(app, "Show me the gaps")
     _box(app, "State").select("TX")
     app = _run(app)
-    next(item for item in app.text_input if item.label == "Name contains").set_value("Travis")
+    next(item for item in app.text_input if item.label == "Name contains").set_value("Cedar")
     app = _run(app)
-
-    assert app.session_state["source_id"] == "cdc_places"
-    assert app.session_state["measure_id"] == "mammography"
     assert app.session_state["slice_state"] == "TX"
-    assert app.session_state["slice_search"] == "Travis"
+    assert app.session_state["slice_search"] == "Cedar"
 
-    toggle = next(item for item in app.toggle if item.label == "Free explore")
-    toggle.set_value(False)
-    app = _run(app)
-    app = _click(app, "Next")
-    app = _click(app, "Next")
-
-    assert "Step 3 of 7" in _visible(app)
-    assert app.session_state["source_id"] == "cdc_places"
-    assert app.session_state["measure_id"] == "mammography"
+    app = _click(app, "Next: Diagnose")
+    app = _click(app, "Show me who is furthest behind")
+    app = _click(app, "Next: Do the work")
+    assert "Week 3 of 4" in _visible(app)
     assert app.session_state["slice_state"] == "TX"
-    assert app.session_state["slice_search"] == "Travis"
-    assert "Mammography among women 50–74" in _visible(app)
+    assert app.session_state["slice_search"] == "Cedar"
 
-    toggle = next(item for item in app.toggle if item.label == "Free explore")
-    toggle.set_value(True)
-    app = _run(app)
-    assert _box(app, "Source").value == "cdc_places"
-    assert _box(app, "Measure").value == "mammography"
+    app = _toggle(app, True)
     assert _box(app, "State").value == "TX"
-    assert next(item for item in app.text_input if item.label == "Name contains").value == "Travis"
-
-    toggle = next(item for item in app.toggle if item.label == "Free explore")
-    toggle.set_value(False)
-    app = _run(app)
-    assert app.session_state["source_id"] == "cdc_places"
-    assert app.session_state["measure_id"] == "mammography"
+    assert next(item for item in app.text_input if item.label == "Name contains").value == "Cedar"
+    app = _toggle(app, False)
     assert app.session_state["slice_state"] == "TX"
-    assert app.session_state["slice_search"] == "Travis"
+    assert "Week 3 of 4" in _visible(app)
+
+    app = _click(app, "Show me the work products")
+    app = _click(app, "Add an Asana task")
+    assert "Asana is not connected" in _visible(app)
+    app = _click(app, "Next: Close out")
+    assert "Asana is not connected" not in _visible(app)
+    assert "Week 4 of 4" in _visible(app)
+    app = _click(app, "Show me the close-out")
+    app = _click(app, "Resolve this visit")
+    assert "has not opened a record" in _visible(app)
     shown = _visible(app)
     for needle in _FORBIDDEN:
         assert needle not in shown
+    assert not app.exception

@@ -27,15 +27,23 @@ python -m care_ops_agent.public.status
 streamlit run streamlit_app.py
 ```
 
-The public app is https://care-ops-agent.streamlit.app/. It opens on a seven-step walkthrough. Use **Next** and **Back**, or the buttons under “Suggested next move.” **Free explore** (the toggle, or the button on the last step) returns the source, measure, state, and name filters, the chart, the table, the CSV download, and the Asana, Salesforce, and Tableau status.
+The public app is https://care-ops-agent.streamlit.app/. It opens on a four-week story. Each week has a short intro, one **Show me** button, and one **Next** button. **Free explore** returns the source, measure, state, and name filters.
 
-1. **The brief.** Pick diabetes, blood pressure, or breast cancer screening. Diabetes is selected when the page opens.
-2. **Which file.** Pick HRSA health centers, CMS Medicare Advantage contracts, or CDC PLACES counties.
-3. **The national picture.** Read the comparator and how many entities are at least 5 points worse. Python computed those figures.
-4. **The widest gaps.** Read the bar chart. Start with the widest name, or with a state the buttons offer.
-5. **One slice.** Read that table. Download it as CSV if you want the rows.
-6. **Check the work.** Read the source, the direction of this measure, and the numeric-fidelity line.
-7. **The recommendation.** Read who to review first. The connection status under it is read-only.
+1. **Week 1, Find the gaps.** Public HRSA, CMS, and CDC rates. Python computes the comparator and the gaps.
+2. **Week 2, Decide where to look.** The widest gaps and a PDSA line. The sentence uses only those computed numbers.
+3. **Week 3, Do the work.** An Excel download of the rows on screen. Asana and Salesforce create a real task only when their secrets are set, and only for this visit.
+4. **Week 4, Close the loop.** The Tableau Public link when `TABLEAU_PUBLIC_URL` is set. **Resolve this visit** closes the tasks this visit opened.
+
+| Tool | What it does here | Code | Secret names |
+|---|---|---|---|
+| Neon Postgres | Public rate rows | `public/query.py`, `streamlit_app.py` | `CARE_OPS_PG_DSN` |
+| Asana | One task per visit, closed by Resolve or the Sunday cleanup | `pm/asana.py`, `act.py`, `visits.py` | `ASANA_BACKEND`, `ASANA_ACCESS_TOKEN`, `ASANA_WORKSPACE_GID`, `ASANA_SEED_GIDS`, `ASANA_OWNER_PASSCODE` |
+| Salesforce | One Task per visit when the Developer Edition org is set | `crm/client.py`, `act.py` | `SALESFORCE_BACKEND`, `SF_LOGIN_URL`, `SF_CLIENT_ID`, `SF_CLIENT_SECRET`, `SF_USERNAME`, `SF_PASSWORD`, `SF_SECURITY_TOKEN`, `SF_SEED_IDS` |
+| Tableau Public | Link to the published chart | `streamlit_app.py` | `TABLEAU_PUBLIC_URL` |
+| Excel | Workbook of the rows on screen | `export/sheet.py` | none |
+| FHIR R4 | Offline and CI only. The hosted page does not upload bundles | `fhir/hapi.py` | none |
+
+Streamlit secrets hold the app values. The Sunday workflow `.github/workflows/visitor-cleanup.yml` reads the same Asana and Salesforce names from GitHub Actions secrets. Put `ASANA_SEED_GIDS` and `SF_SEED_IDS` in both places. Those are the owner record ids the cleanup must not close.
 
 `pytest` and `run_program` use a small committed roster. They do not download data and they do not need PostgreSQL, Asana, Salesforce, or Tableau. The public loader does not use that roster.
 

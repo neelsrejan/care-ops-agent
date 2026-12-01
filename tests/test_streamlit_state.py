@@ -24,6 +24,7 @@ _FORBIDDEN = (
     "ASANA_",
     "SF_",
     "TABLEAU_PUBLIC_URL",
+    "CARE_OPS_PG_DSN",
 )
 
 

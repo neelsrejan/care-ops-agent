@@ -86,7 +86,7 @@ def _groq_body(model: str, system: str, user: str) -> dict[str, Any]:
             {"role": "user", "content": user},
         ],
         "temperature": 0,
-        "max_completion_tokens": 1024,
+        "max_completion_tokens": 500,
     }
     if model.startswith("qwen/"):
         body["reasoning_effort"] = "none"
@@ -121,7 +121,6 @@ def _groq_complete(api_key: str, model: str, system: str, user: str) -> str:
             kind = _failure_kind(exc)
             if attempt == 0 and kind in {
                 "TimeoutException",
-                "HTTP 429",
                 "HTTP 500",
                 "HTTP 502",
                 "HTTP 503",
@@ -140,11 +139,16 @@ def ask_model(system: str, user: str, facts: dict[str, Any]) -> dict[str, Any] |
     try:
         text = _groq_complete(settings.groq_api_key, settings.groq_model, system, user)
     except Exception as exc:
+        kind = _failure_kind(exc)
+        if kind in {"HTTP 413", "HTTP 429"}:
+            reason = "The hosted model was busy (rate limit)."
+        else:
+            reason = f"The hosted model did not answer ({kind})."
         return {
             "text": "",
             "backend": "deterministic",
             "fidelity": {"ok": True, "unknown": []},
-            "fallback_reason": f"The hosted model did not answer ({_failure_kind(exc)}).",
+            "fallback_reason": reason,
         }
     checked = check_narrative(text, facts)
     if not checked.ok or _adds_number_word(text, user):

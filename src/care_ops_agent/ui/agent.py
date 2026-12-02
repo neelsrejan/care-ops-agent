@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import json
+import logging
+import math
 import re
 from typing import Any
 
@@ -11,13 +12,14 @@ from care_ops_agent.llm import ask_model
 from care_ops_agent.public.walkthrough import CHART_LIMIT
 
 AGENT_SYSTEM = (
-    "You are the care-gap agent talking with a person who is looking at a chart and a table. "
-    "Answer their question in a few plain sentences. "
-    "Use only names and numbers that appear in the context. "
+    "Answer the question in a few plain sentences. "
+    "Use only names and numbers in the user message. "
     "Do not invent a rate, a count, a year, or a place. "
-    "If the context says a place is hidden, do not guess its name or its gap. "
-    "Respond to what they asked. Do not recite every figure."
+    "If a bar is hidden, do not guess its name or its gap."
 )
+PROMPT_TOKEN_CAP = 1800
+_CHARS_PER_TOKEN = 3.5
+_log = logging.getLogger(__name__)
 NOT_CONFIGURED = "A hosted model is not configured."
 MAX_QUESTION_CHARS = 500
 LONG_QUESTION_NOTE = "That question is too long to send. Try a shorter one."
@@ -419,6 +421,62 @@ def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) 
     return " ".join(parts)
 
 
+def estimate_tokens(text: str) -> int:
+    """chars/3.5, rounded up. No tokenizer package."""
+    return math.ceil(len(text) / _CHARS_PER_TOKEN) if text else 0
+
+
+def _bar_cell(bar: dict[str, Any]) -> str:
+    return f"{bar['name']}|{bar['rate_percent']}|{bar['gap_pp']}"
+
+
+def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str, int]:
+    """System text, user text, and the estimated token count of both together.
+
+    The user text keeps the chart bars and drops the table. If that is still
+    over the cap, the smallest-gap bars are dropped until it fits.
+    """
+    chart = context.get("chart") or {}
+    bars = [bar for bar in chart.get("bars") or [] if bar.get("name")]
+    asked = (question or "Show me the finding.").strip()
+
+    def render(kept: list[dict[str, Any]], asked_text: str) -> str:
+        gaps = [bar["gap_pp"] for bar in kept if bar.get("gap_pp") is not None]
+        lines = [
+            "Look at the chart and table above.",
+            f"Q: {asked_text}",
+            (
+                f"national={context.get('national_percent')} "
+                f"n={context.get('n_entities')} with_rate={context.get('n_with_rate')} "
+                f"year={context.get('reporting_year')}"
+            ),
+            f"bars_on_chart={chart.get('n_bars')} hidden={chart.get('hidden_bars')}",
+        ]
+        if gaps:
+            lines.append(f"visible_gaps={min(gaps)} to {max(gaps)}")
+        furthest = context.get("furthest") or {}
+        if furthest.get("name"):
+            lines.append(
+                f"furthest={furthest.get('name')}|{furthest.get('rate_percent')}|{furthest.get('gap_pp')}"
+            )
+        elif chart.get("hidden_bars"):
+            lines.append("A widest bar is hidden. Do not name it or its gap.")
+        lines.append("name|rate|gap: " + "; ".join(_bar_cell(bar) for bar in kept))
+        return "\n".join(lines)
+
+    kept = list(bars)
+    user = render(kept, asked)
+    while kept and estimate_tokens(AGENT_SYSTEM + user) > PROMPT_TOKEN_CAP:
+        kept.pop()
+        user = render(kept, asked)
+    if estimate_tokens(AGENT_SYSTEM + user) > PROMPT_TOKEN_CAP:
+        room = max(0, int((PROMPT_TOKEN_CAP * _CHARS_PER_TOKEN) - len(AGENT_SYSTEM) - 80))
+        user = render([], asked[:room])
+    size = estimate_tokens(AGENT_SYSTEM + user)
+    _log.info("week1 groq prompt estimate_tokens=%s", size)
+    return AGENT_SYSTEM, user, size
+
+
 def _grounded(
     text: str,
     context: dict[str, Any],
@@ -465,13 +523,8 @@ def agent_turn(
     asked = raw.strip()
     context["question_numbers"] = [float(item) for item in re.findall(r"\d+(?:\.\d+)?", asked)]
     answer = _fallback_answer(asked, context, revealed=revealed)
-    payload = (
-        "Look at the chart and table above.\nQuestion: "
-        + (asked or "Show me the finding.")
-        + "\n\nContext:\n"
-        + json.dumps(context)
-    )
-    model = ask_model(AGENT_SYSTEM, payload, context)
+    _system, payload, _size = build_model_prompt(asked, context)
+    model = ask_model(_system, payload, context)
     if model is None:
         return _grounded(answer, context, reason=NOT_CONFIGURED)
     text = _strip_internal(str(model.get("text") or ""))
@@ -495,6 +548,8 @@ def agent_caption(result: dict[str, Any]) -> str:
         return "The hosted model wrote this. Numbers checked against the source data."
     if reason == "The hosted model changed a number.":
         return "The hosted model changed a number, so this answer uses the figures on the page. Numbers checked against the source data."
+    if reason.startswith("The hosted model was busy"):
+        return "The hosted model was busy (rate limit); this answer uses the page figures."
     if reason.startswith("The hosted model did not answer"):
         detail = reason if reason.endswith(".") else reason + "."
         return f"{detail} This answer uses the figures on the page. Numbers checked against the source data."

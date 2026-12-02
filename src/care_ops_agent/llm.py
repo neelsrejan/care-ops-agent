@@ -39,6 +39,33 @@ def _ollama(settings: Settings, draft: str, facts: dict[str, Any], system_prompt
     return str(response.json()["message"]["content"])
 
 
+def _groq_complete(api_key: str, model: str, system: str, user: str) -> str:
+    """One Groq chat call. The key is sent only as a header and is not returned."""
+    import httpx
+
+    from care_ops_agent.config import GROQ_CHAT_URL
+
+    response = httpx.post(
+        GROQ_CHAT_URL,
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json={
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": 0,
+            "max_tokens": 600,
+        },
+        timeout=15.0,
+    )
+    response.raise_for_status()
+    content = str(response.json()["choices"][0]["message"].get("content") or "")
+    if not content.strip():
+        raise RuntimeError("empty reply")
+    return content
+
+
 def narrate(
     draft: str,
     facts: dict[str, Any],
@@ -54,6 +81,32 @@ def narrate(
         raise ValueError(f"template produced numbers not in facts: {base.unknown}")
     if settings.rules_only:
         return {"text": draft, "backend": "deterministic", "fidelity": base.to_dict(), "fallback_reason": None}
+    if settings.llm_backend == "groq":
+        if not settings.groq_api_key:
+            return {
+                "text": draft,
+                "backend": "deterministic",
+                "fidelity": base.to_dict(),
+                "fallback_reason": "A hosted model is not connected.",
+            }
+        try:
+            text = _groq_complete(settings.groq_api_key, settings.groq_model, prompt, draft)
+        except Exception:
+            return {
+                "text": draft,
+                "backend": "deterministic",
+                "fidelity": base.to_dict(),
+                "fallback_reason": "The hosted model did not answer.",
+            }
+        checked = check_narrative(text, facts)
+        if not checked.ok:
+            return {
+                "text": draft,
+                "backend": "deterministic",
+                "fidelity": base.to_dict(),
+                "fallback_reason": "The hosted model changed a number.",
+            }
+        return {"text": text, "backend": "groq", "fidelity": checked.to_dict(), "fallback_reason": None}
     try:
         text = _ollama(settings, draft, facts, prompt)
     except Exception as exc:  # network, model missing

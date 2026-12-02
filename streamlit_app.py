@@ -32,6 +32,7 @@ from care_ops_agent.act import (
     seed_keys,
 )
 from care_ops_agent.export.sheet import table_xlsx
+from care_ops_agent.ui.agent import agent_caption, agent_facts, agent_turn, example_prompts
 from care_ops_agent.ui.plain import (
     chart_label,
     closed_sentence,
@@ -138,7 +139,6 @@ def _init_state() -> None:
     )
     st.session_state.setdefault("slice_state", "All")
     st.session_state.setdefault("slice_search", "")
-    st.session_state.setdefault("free_explore", False)
     st.session_state.setdefault("week", 1)
     st.session_state.setdefault("shown_week", 0)
     st.session_state.setdefault("banner", "")
@@ -153,6 +153,10 @@ def _init_state() -> None:
     st.session_state.setdefault("created_systems", [])
     st.session_state.setdefault("download_note", "")
     st.session_state.setdefault("download_week", 0)
+    st.session_state.setdefault("last_reply", {})
+    st.session_state.setdefault("talk_nonce", 0)
+    st.session_state.setdefault("write_busy", "")
+    st.session_state.setdefault("write_running", "")
     st.session_state.setdefault("ledger_session", 0)
     st.session_state.setdefault("ledger_day", 0)
     if not str(st.session_state.visit_id).strip():
@@ -160,8 +164,6 @@ def _init_state() -> None:
 
         st.session_state.visit_id = uuid.uuid4().hex
     st.session_state.visit_id = str(st.session_state.visit_id).strip()
-    if st.session_state.pop("explore_request", False):
-        st.session_state.free_explore = True
     step = int(st.session_state.step)
     st.session_state.step = min(max(step, 0), len(STEPS) - 1)
 
@@ -189,8 +191,6 @@ def _apply(prompt: Prompt) -> None:
         st.session_state.slice_state = prompt.state
     if prompt.search is not None:
         st.session_state.slice_search = prompt.search
-    if prompt.free_explore:
-        st.session_state.explore_request = True
     if prompt.goto:
         st.session_state.step = step_index(prompt.goto)
     st.rerun()
@@ -245,8 +245,15 @@ def _banner() -> None:
             white-space: normal;
           }
           .banner-mark { display: none; }
-          [data-testid="stCaptionContainer"] p { color: #1F2937; font-size: 1.05rem; }
-          .block-container p { font-size: 1.1rem; line-height: 1.5; }
+          [data-testid="stCaptionContainer"],
+          [data-testid="stCaptionContainer"] p,
+          [data-testid="stCaptionContainer"] span {
+            color: #1C2830 !important;
+            font-size: 1rem !important;
+            line-height: 1.5 !important;
+            opacity: 1 !important;
+          }
+          .block-container p { color: #1C2830; font-size: 1.1rem; line-height: 1.5; }
         </style>
         """,
         unsafe_allow_html=True,
@@ -572,51 +579,6 @@ def _render_step_body(step_id: str, view: dict | None, rows: list[dict]) -> None
         _render_connections()
 
 
-def _render_explore() -> None:
-    st.caption("Free explore. Same Python rates as the walkthrough. The sidebar is the filter set.")
-    with st.sidebar:
-        st.header("Query")
-        st.selectbox(
-            "Source",
-            list(catalog.MEASURES),
-            format_func=lambda key: catalog.SOURCES[key]["title"],
-            key="source_id",
-        )
-        source_id = st.session_state.source_id
-        measure_ids = list(catalog.MEASURES[source_id])
-        if st.session_state.measure_id not in measure_ids:
-            st.session_state.measure_id = measure_ids[0]
-        labels = {key: catalog.MEASURES[source_id][key]["label"] for key in measure_ids}
-        st.selectbox(
-            "Measure",
-            measure_ids,
-            format_func=labels.get,
-            key="measure_id",
-        )
-    view, error = _load_view()
-    if error or view is None:
-        _data_error(error or "The measure did not load.")
-        return
-    rows = view["rows"]
-    state, search = _slice_controls(rows)
-    shown = filter_rows(rows, state=state, search=search)
-    st.subheader(view["definition"]["measure_label"])
-    st.caption(direction_sentence(st.session_state.source_id, st.session_state.measure_id))
-    _hrsa_note(st.session_state.source_id, st.session_state.measure_id)
-    _render_metrics(
-        view["summary"],
-        source_id=st.session_state.source_id,
-        measure_id=st.session_state.measure_id,
-    )
-    if state != "All":
-        st.caption("The national rate stays the same. The table is filtered.")
-    _render_note(view)
-    _render_chart(shown)
-    _render_table(shown, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
-    _render_connections()
-    _render_source(view)
-
-
 def _visit() -> Visit:
     return Visit(str(st.session_state.visit_id), owner=bool(st.session_state.owner))
 
@@ -935,12 +897,112 @@ def _render_finish() -> None:
     st.link_button("Source repository", "https://github.com/neelsrejan/care-ops-agent")
 
 
+def _week1_reply(view: dict, question: str = "") -> dict:
+    open_tasks = sum(
+        1
+        for item in st.session_state.opened
+        if str(item.get("session_id") or "") == str(st.session_state.visit_id)
+    )
+    facts = agent_facts(
+        1,
+        view.get("summary"),
+        view.get("rows"),
+        view.get("definition"),
+        open_tasks=open_tasks,
+    )
+    return agent_turn(1, facts, question)
+
+
+def _render_week1_talk(view: dict) -> None:
+    st.subheader("Talk to the agent")
+    st.caption("Type a question, or type what you think is going on. The reply uses this week's counts.")
+    nonce = int(st.session_state.talk_nonce)
+    with st.form("talk-form", clear_on_submit=True):
+        message = st.text_input("Your question or insight", key=f"talk-{nonce}")
+        submitted = st.form_submit_button("Tell the agent")
+    if submitted and str(message or "").strip():
+        result = _week1_reply(view, str(message).strip())
+        st.session_state.last_reply = {"week": 1, "user_text": str(message).strip(), **result}
+        st.session_state.talk_nonce = nonce + 1
+        st.rerun()
+    st.caption("Or try one of these.")
+    for index, prompt in enumerate(example_prompts(1)):
+        if st.button(prompt, key=f"ex-1-{index}"):
+            result = _week1_reply(view, prompt)
+            st.session_state.last_reply = {"week": 1, "user_text": prompt, **result}
+            st.rerun()
+    last = st.session_state.last_reply or {}
+    if int(last.get("week") or 0) == 1 and last.get("text"):
+        said = str(last.get("user_text") or "")
+        if said and said != "Show me":
+            st.markdown("**You said.** " + said)
+        st.markdown(str(last["text"]))
+        st.caption(agent_caption(last))
+
+
+def _render_week_one() -> None:
+    """Week 1 only. The finding stays hidden until Show me."""
+    spec = WEEKS[0]
+    st.progress(1 / 4)
+    st.subheader("Week 1 of 4 — Find the gaps")
+    st.write(spec.intro)
+    if st.session_state.banner and int(st.session_state.banner_week) in (0, 1):
+        st.info(st.session_state.banner)
+    with st.expander("What these words mean"):
+        for term, meaning in spec.gloss:
+            st.write(f"**{term}.** {meaning}")
+    shown = int(st.session_state.shown_week) >= 1
+    if not shown:
+        if st.button(spec.show_label, type="primary", key="show-1"):
+            view, error = _load_view()
+            if error or view is None:
+                _data_error(error or "The measure did not load.")
+                return
+            with st.spinner("The agent is reading this week's counts."):
+                result = _week1_reply(view)
+            st.session_state.last_reply = {"week": 1, "user_text": "Show me", **result}
+            st.session_state.shown_week = max(int(st.session_state.shown_week), 1)
+            st.rerun()
+        return
+    view, error = _load_view()
+    if error or view is None:
+        _data_error(error or "The measure did not load.")
+    else:
+        _render_week1_talk(view)
+        rows = view["rows"]
+        st.subheader(view["definition"]["measure_label"])
+        _hrsa_note(st.session_state.source_id, st.session_state.measure_id)
+        _render_metrics(
+            view["summary"],
+            source_id=st.session_state.source_id,
+            measure_id=st.session_state.measure_id,
+        )
+        _render_chart(rows)
+        state, search = _slice_controls(rows)
+        shown_rows = filter_rows(rows, state=state, search=search)
+        _render_table(shown_rows, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
+    if st.button("Next: Diagnose", type="primary", key="week-next"):
+        _clear_banner()
+        st.session_state.week = 2
+        st.rerun()
+
+
 def _render_weeks() -> None:
     if st.session_state.finished:
         _render_finish()
         return
     week = min(max(int(st.session_state.week), 1), 4)
     st.session_state.week = week
+    if week == 1:
+        _render_week_one()
+        with st.expander("Owner sign-in"):
+            st.caption(owner_setup_caption())
+            typed = st.text_input("Owner passcode", type="password", key="owner_passcode")
+            if st.button("Mark this visit as the owner", key="owner-mark"):
+                st.session_state.owner = passcode_matches(typed, os.environ.get("ASANA_OWNER_PASSCODE", ""))
+                _say("This visit is marked as the owner." if st.session_state.owner else "That passcode did not match.")
+                st.rerun()
+        return
     if int(st.session_state.banner_week) not in (0, week):
         _clear_banner()
     spec = WEEKS[week - 1]
@@ -992,23 +1054,8 @@ def main() -> None:
         st.stop()
     _init_state()
     _banner()
-    title, toggle = st.columns([4, 1])
-    with title:
-        st.title("Care-gap walkthrough")
-        st.caption("Four weeks, from the public rates to the close-out. Python does the math.")
-    with toggle:
-        st.toggle(
-            "Free explore",
-            key="free_explore",
-            help="Leave the steps and use the source, measure, state, and name filters yourself.",
-        )
-    seen = st.session_state.get("explore_seen")
-    if seen is not None and bool(seen) != bool(st.session_state.free_explore):
-        _clear_banner()
-    st.session_state.explore_seen = bool(st.session_state.free_explore)
-    if st.session_state.free_explore:
-        _render_explore()
-        return
+    st.title("Care-gap walkthrough")
+    st.caption("Four weeks, from the public rates to the close-out. Python does the math.")
     _render_weeks()
 
 

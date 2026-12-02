@@ -121,7 +121,6 @@ class Prompt:
     search: str | None = None
     goto: str | None = None
     clear_slice: bool = False
-    free_explore: bool = False
     reset: bool = False
 
 
@@ -283,7 +282,6 @@ def prompts_for(
         return [Prompt(id="see-recommendation", label="Read the recommendation", goto="outcome")]
     if step_id == "outcome":
         return [
-            Prompt(id="free-explore", label="Open free explore", free_explore=True),
             Prompt(id="start-over", label="Start over", reset=True, goto="brief", clear_slice=True),
         ]
     raise KeyError(step_id)

@@ -244,15 +244,33 @@ def agent_draft(week: int, facts: dict[str, Any], *, revealed: bool = True) -> s
     return " ".join(sentences)
 
 
+def _count(value: Any) -> int | float | None:
+    if value is None:
+        return None
+    number = float(value)
+    if abs(number - round(number)) < 1e-6:
+        return int(round(number))
+    return round(number, 1)
+
+
 def _bar(row: dict[str, Any]) -> dict[str, Any]:
     rate = row.get("rate")
     gap = row.get("gap_pp")
-    return {
+    bar: dict[str, Any] = {
         "name": str(row.get("entity_name") or ""),
         "state": str(row.get("state") or ""),
         "rate_percent": None if rate is None else round(float(rate) * 100.0, 1),
         "gap_pp": None if gap is None else round(float(gap), 1),
     }
+    if row.get("entity_id"):
+        bar["id"] = str(row["entity_id"])
+    numerator = _count(row.get("numerator"))
+    denominator = _count(row.get("denominator"))
+    if numerator is not None:
+        bar["numerator"] = numerator
+    if denominator is not None:
+        bar["denominator"] = denominator
+    return bar
 
 
 def _is_worst(bar: dict[str, Any], facts: dict[str, Any]) -> bool:
@@ -319,7 +337,7 @@ def page_context(
         "chart": {
             "n_bars": len(ranked),
             "x_axis": "Points worse than the national rate",
-            "y_axis": "Each place",
+            "y_axis": None,
             "bars": chart_bars,
             "hidden_bars": hidden,
         },
@@ -343,7 +361,7 @@ def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) 
     chart = context["chart"]
     parts: list[str] = []
     if asked and asked.lower() != "show me":
-        parts.append(f"You asked: {asked}.")
+        parts.append(f'You asked: "{asked}"')
     parts.append(
         f"The chart on the page has {chart['n_bars']} bars. "
         f"Its horizontal axis is {chart['x_axis']}. Each bar is one place. "
@@ -355,12 +373,36 @@ def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) 
         f"{context['n_with_rate']} of {context['n_entities']} {context['noun']} have a rate."
     )
     bars = chart["bars"]
+    gaps = [bar["gap_pp"] for bar in bars if bar.get("gap_pp") is not None]
     if bars:
-        listed = "; ".join(f"{bar['name']} ({bar['gap_pp']} points)" for bar in bars[:5])
-        gaps = [bar["gap_pp"] for bar in bars if bar.get("gap_pp") is not None]
+        listed = "; ".join(
+            f"{bar['name']} at {bar['rate_percent']} percent, {bar['gap_pp']} points from the national rate"
+            for bar in bars[:5]
+        )
         parts.append(f"Bars I can use: {listed}.")
-        if gaps:
-            parts.append(f"Those gaps run from {min(gaps)} to {max(gaps)} points.")
+    if gaps:
+        low, high = min(gaps), max(gaps)
+        parts.append(f"The visible gaps run from {low} to {high} points.")
+        skip = {
+            float(chart["n_bars"]),
+            float(context.get("n_entities") or -1),
+            float(context.get("n_with_rate") or -1),
+        }
+        for number in context.get("question_numbers") or []:
+            if any(abs(float(number) - item) <= 0.05 for item in skip):
+                continue
+            if abs(float(number) - low) <= 2:
+                parts.append(
+                    f"A claim of about {number} points is roughly the low end of those visible bars."
+                )
+            elif low <= float(number) <= high:
+                parts.append(
+                    f"A claim of about {number} points sits inside that range, not one gap for every bar."
+                )
+            else:
+                parts.append(
+                    f"A claim of about {number} points is outside the visible gaps, which run from {low} to {high}."
+                )
     hidden = int(chart["hidden_bars"] or 0)
     if not revealed and hidden == 1:
         parts.append("One place is still hidden. Press Show me, or name that place, to see the widest gap.")
@@ -421,8 +463,8 @@ def agent_turn(
         answer = _fallback_answer("", context, revealed=revealed)
         return _grounded(answer, context, reason=LONG_QUESTION_NOTE)
     asked = raw.strip()
-    safe_asked = re.sub(r"\d+(?:\.\d+)?", "a number", asked).strip()
-    answer = _fallback_answer(safe_asked, context, revealed=revealed)
+    context["question_numbers"] = [float(item) for item in re.findall(r"\d+(?:\.\d+)?", asked)]
+    answer = _fallback_answer(asked, context, revealed=revealed)
     payload = (
         "Look at the chart and table above.\nQuestion: "
         + (asked or "Show me the finding.")
@@ -453,8 +495,9 @@ def agent_caption(result: dict[str, Any]) -> str:
         return "The hosted model wrote this. Numbers checked against the source data."
     if reason == "The hosted model changed a number.":
         return "The hosted model changed a number, so this answer uses the figures on the page. Numbers checked against the source data."
-    if reason == "The hosted model did not answer.":
-        return "The hosted model did not answer, so this answer uses the figures on the page. Numbers checked against the source data."
+    if reason.startswith("The hosted model did not answer"):
+        detail = reason if reason.endswith(".") else reason + "."
+        return f"{detail} This answer uses the figures on the page. Numbers checked against the source data."
     if reason == "The hosted model named a hidden place.":
         return "The hosted model named a hidden place, so this answer uses the figures on the page. Numbers checked against the source data."
     if reason == LONG_QUESTION_NOTE:

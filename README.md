@@ -85,7 +85,7 @@ These are part of the hosted portfolio. They are pending the owner's credentials
 | Salesforce | Developer Edition | `SALESFORCE_BACKEND=live` plus the `SF_*` variables in `.env.example` |
 | Tableau Public | Tableau Public account and Desktop | Publish the workbook, then `TABLEAU_PUBLIC_URL` (`https://public.tableau.com/...`) |
 | Ollama | Local only | A local model. The default backend is `deterministic` and does not call one |
-| Groq | Free hosted model | `GROQ_API_KEY` in Streamlit secrets. Optional `GROQ_MODEL` (default `qwen/qwen3.8-27b`). No key means the written summary, said so on the page |
+| Groq | Free hosted model | `GROQ_API_KEY` in Streamlit secrets. Leave `LLM_BACKEND` unset. Optional `GROQ_MODEL` (default `qwen/qwen3.8-27b`). No key means the page answers from the chart and says a hosted model is not configured |
 
 Tokens are read from the environment. None are stored in the repo. See [.env.example](.env.example) and [docs/HOSTING.md](docs/HOSTING.md).
 

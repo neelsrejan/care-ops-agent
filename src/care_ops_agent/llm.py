@@ -82,6 +82,31 @@ def _groq_complete(api_key: str, model: str, system: str, user: str) -> str:
     return content
 
 
+def ask_model(system: str, user: str, facts: dict[str, Any]) -> dict[str, Any] | None:
+    """Ask the hosted model. None means no key is configured, so the caller answers from the figures."""
+    settings = load_settings()
+    if settings.llm_backend != "groq" or not settings.groq_api_key:
+        return None
+    try:
+        text = _groq_complete(settings.groq_api_key, settings.groq_model, system, user)
+    except Exception:
+        return {
+            "text": "",
+            "backend": "deterministic",
+            "fidelity": {"ok": True, "unknown": []},
+            "fallback_reason": "The hosted model did not answer.",
+        }
+    checked = check_narrative(text, facts)
+    if not checked.ok or _adds_number_word(text, user):
+        return {
+            "text": "",
+            "backend": "deterministic",
+            "fidelity": checked.to_dict(),
+            "fallback_reason": "The hosted model changed a number.",
+        }
+    return {"text": text, "backend": "groq", "fidelity": checked.to_dict(), "fallback_reason": None}
+
+
 def narrate(
     draft: str,
     facts: dict[str, Any],

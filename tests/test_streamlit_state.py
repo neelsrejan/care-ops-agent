@@ -147,6 +147,7 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     before = _visible(app)
     assert "Week 1 of 4" in before
     assert "Talk to the agent" in before
+    assert "Owner sign-in" not in before
     assert "have a rate" not in before
     assert len(list(app.expander)) == 0
     assert "stBaseButton-primary" in before and "stDownloadButton" in before and "#FFFFFF" in before
@@ -172,7 +173,9 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     after = _visible(app)
     assert "Talk to the agent" in after
     assert "have a rate" in after
-    assert "hosted model was not used" in after
+    assert "not configured" in after
+    assert "written summary" not in after
+    assert "Owner sign-in" not in after
     _field(app, "State code").set_value("TX")
     app = _run(app)
     next(item for item in app.text_input if item.label == "Name contains").set_value("Cedar")

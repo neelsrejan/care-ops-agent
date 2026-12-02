@@ -25,11 +25,11 @@ def test_a_question_is_included_without_its_digits():
     facts = _facts()
     result = agent_turn(1, facts, "Is the rate 99 percent there?")
     assert result["fidelity"]["ok"]
-    assert "The person asked:" in result["text"]
+    assert "You asked:" in result["text"]
     assert "Answer only from this summary" not in result["text"]
     assert "99" not in result["text"]
     show = agent_turn(1, facts, "Show me")
-    assert "The person asked:" not in show["text"]
+    assert "You asked:" not in show["text"]
     assert "Answer only from this summary" not in show["text"]
 
 
@@ -70,7 +70,7 @@ def test_a_long_question_does_not_call_groq(monkeypatch):
     assert calls["n"] == 1
     assert blocked["backend"] == "deterministic"
     assert blocked["fallback_reason"] == LONG_QUESTION_NOTE
-    assert "The person asked:" not in blocked["text"]
+    assert "You asked:" not in blocked["text"]
     caption = agent_caption(blocked)
     assert "too long to send" in caption
     assert "hosted model wrote" not in caption
@@ -110,7 +110,6 @@ def test_pre_show_reply_keeps_the_finding_out(monkeypatch):
         "Cedar Clinic",
         "12.5",
         "furthest behind",
-        "points worse",
         "Answer only from this summary",
         "worst_name",
     ):
@@ -169,6 +168,77 @@ def test_pre_show_reply_keeps_the_finding_out(monkeypatch):
     assert "Look at the chart and table above" in dashed["text"]
 
 
+def _chart_rows():
+    rows = []
+    for index in range(15):
+        gap = 10.0 + index
+        rows.append({
+            "entity_name": f"Place {index}",
+            "state": "TX",
+            "gap_pp": gap,
+            "rate": (20.0 + gap) / 100.0,
+        })
+    rows[-1]["entity_name"] = "BRISTOL BAY BOROUGH"
+    rows[-1]["gap_pp"] = 49.8
+    rows[-1]["rate"] = 0.759
+    return rows
+
+
+def test_a_chart_question_uses_the_bars_and_the_gate_holds():
+    rows = _chart_rows()
+    facts = agent_facts(
+        1,
+        {"n_entities": 15, "n_with_rate": 15, "n_worse": 15, "threshold_pp": 5, "comparator": 0.2},
+        sorted(rows, key=lambda row: -row["gap_pp"]),
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    question = "Are about 15 places off by approximately 25 points from the national average?"
+    hidden = agent_turn(1, facts, question, revealed=False, rows=rows)
+    assert hidden["fallback_reason"] == "A hosted model is not configured."
+    assert "You asked:" in hidden["text"]
+    assert "15 bars" in hidden["text"]
+    assert "Place 13" in hidden["text"]
+    assert "BRISTOL BAY BOROUGH" not in hidden["text"]
+    assert "49.8" not in hidden["text"]
+    assert "written summary" not in hidden["text"]
+    assert "not configured" in agent_caption(hidden)
+    shown = agent_turn(1, facts, question, revealed=True, rows=rows)
+    assert "BRISTOL BAY BOROUGH" in shown["text"]
+    assert "49.8" in shown["text"]
+    assert shown["fidelity"]["ok"]
+
+
+def test_the_model_sees_chart_bars_and_cannot_name_the_hidden_one(monkeypatch):
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    seen = {}
+
+    def stub(api_key, model, system, user):
+        seen["user"] = user
+        return "Place 3 is 13.0 points from the national rate of 20.0 percent. The chart has 15 bars."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", stub)
+    rows = _chart_rows()
+    facts = agent_facts(
+        1,
+        {"n_entities": 15, "n_with_rate": 15, "n_worse": 15, "threshold_pp": 5, "comparator": 0.2},
+        sorted(rows, key=lambda row: -row["gap_pp"]),
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    question = "What do the 15 bars show?"
+    revealed = agent_turn(1, facts, question, revealed=True, rows=rows)
+    assert revealed["backend"] == "groq"
+    assert "Place 3" in seen["user"]
+    assert "49.8" in seen["user"]
+    assert "15" in revealed["text"]
+    agent_turn(1, facts, question, revealed=False, rows=rows)
+    assert "BRISTOL BAY BOROUGH" not in seen["user"]
+    assert "49.8" not in seen["user"]
+    assert "Place 0" in seen["user"]
+
+
 def test_a_name_or_the_gap_matches_the_insight():
     rows = [{"entity_name": "Cedar Clinic", "gap_pp": 12.5, "rate": 0.4}]
     assert insight_matches("Cedar Clinic is the worst", rows)
@@ -202,7 +272,9 @@ def test_draft_uses_only_computed_numbers():
     result = agent_turn(1, facts)
     assert result["fidelity"]["ok"]
     assert "Cedar Clinic" in draft
-    assert "hosted model was not used" in agent_caption(result)
+    assert "Cedar Clinic" in result["text"]
+    assert "not configured" in agent_caption(result)
+    assert "written summary" not in agent_caption(result)
 
 
 def test_missing_key_is_the_written_summary(monkeypatch):

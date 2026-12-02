@@ -23,5 +23,15 @@ def test_repr_has_no_paths_or_secrets(monkeypatch):
     assert "secret-value-not-shown" not in str(s.redacted())
 
 
+def test_unset_backend_uses_groq_only_when_a_key_is_present(monkeypatch):
+    monkeypatch.delenv("LLM_BACKEND", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    assert load_settings().llm_backend == "deterministic"
+    monkeypatch.setenv("GROQ_API_KEY", "present-not-printed")
+    loaded = load_settings()
+    assert loaded.llm_backend == "groq"
+    assert "present-not-printed" not in repr(loaded)
+
+
 def test_measures():
     assert set(MEASURE_TARGETS) == {"hba1c_control", "bp_control", "breast_cancer_screening"}

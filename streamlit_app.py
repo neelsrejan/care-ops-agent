@@ -32,7 +32,13 @@ from care_ops_agent.act import (
     seed_keys,
 )
 from care_ops_agent.export.sheet import table_xlsx
-from care_ops_agent.ui.agent import agent_caption, agent_facts, agent_turn, example_prompts
+from care_ops_agent.ui.agent import (
+    agent_caption,
+    agent_facts,
+    agent_turn,
+    example_prompts,
+    insight_matches,
+)
 from care_ops_agent.ui.plain import (
     chart_label,
     closed_sentence,
@@ -64,7 +70,6 @@ from care_ops_agent.public.walkthrough import (
     measure_for,
     prompts_for,
     recommendation_note,
-    state_options,
     step_index,
     table_records,
     widest_rows,
@@ -137,7 +142,7 @@ def _init_state() -> None:
         "measure_id",
         measure_for(st.session_state.focus_id, st.session_state.source_id),
     )
-    st.session_state.setdefault("slice_state", "All")
+    st.session_state.setdefault("slice_state", "")
     st.session_state.setdefault("slice_search", "")
     st.session_state.setdefault("week", 1)
     st.session_state.setdefault("shown_week", 0)
@@ -171,6 +176,8 @@ def _apply(prompt: Prompt) -> None:
         st.session_state.focus_id = DEFAULT_FOCUS
         st.session_state.source_id = DEFAULT_SOURCE
         st.session_state.measure_id = measure_for(DEFAULT_FOCUS, DEFAULT_SOURCE)
+        st.session_state.last_reply = {}
+        st.session_state.shown_week = 0
     if prompt.focus_id:
         st.session_state.focus_id = prompt.focus_id
         source_id = prompt.source_id or st.session_state.source_id
@@ -252,6 +259,68 @@ def _banner() -> None:
             opacity: 1 !important;
           }
           .block-container p { color: #1C2830; font-size: 1.1rem; line-height: 1.5; }
+          button[kind="primary"],
+          button[data-testid="stBaseButton-primary"],
+          [data-testid="stFormSubmitButton"] button,
+          [data-testid="stDownloadButton"] button,
+          [data-testid="stLinkButton"] a,
+          button[kind="primary"] p,
+          button[kind="primary"] span,
+          button[kind="primary"] div,
+          button[data-testid="stBaseButton-primary"] p,
+          button[data-testid="stBaseButton-primary"] span,
+          button[data-testid="stBaseButton-primary"] div,
+          [data-testid="stFormSubmitButton"] button p,
+          [data-testid="stFormSubmitButton"] button span,
+          [data-testid="stFormSubmitButton"] button div,
+          [data-testid="stDownloadButton"] button p,
+          [data-testid="stDownloadButton"] button span,
+          [data-testid="stDownloadButton"] button div,
+          [data-testid="stLinkButton"] a p,
+          [data-testid="stLinkButton"] a span,
+          [data-testid="stLinkButton"] a div,
+          button[kind="primary"]:hover,
+          button[kind="primary"]:hover p,
+          button[kind="primary"]:hover span,
+          button[kind="primary"]:focus,
+          button[kind="primary"]:focus p,
+          button[kind="primary"]:focus span,
+          button[kind="primary"]:active,
+          button[kind="primary"]:active p,
+          button[kind="primary"]:active span,
+          button[kind="primary"]:disabled,
+          button[kind="primary"]:disabled p,
+          button[kind="primary"]:disabled span,
+          button[data-testid="stBaseButton-primary"]:hover,
+          button[data-testid="stBaseButton-primary"]:hover p,
+          button[data-testid="stBaseButton-primary"]:focus,
+          button[data-testid="stBaseButton-primary"]:focus p,
+          button[data-testid="stBaseButton-primary"]:active,
+          button[data-testid="stBaseButton-primary"]:active p,
+          button[data-testid="stBaseButton-primary"]:disabled,
+          button[data-testid="stBaseButton-primary"]:disabled p,
+          button[data-testid="stBaseButton-primary"]:disabled span,
+          [data-testid="stFormSubmitButton"] button:hover,
+          [data-testid="stFormSubmitButton"] button:hover p,
+          [data-testid="stFormSubmitButton"] button:focus,
+          [data-testid="stFormSubmitButton"] button:focus p,
+          [data-testid="stFormSubmitButton"] button:active,
+          [data-testid="stFormSubmitButton"] button:disabled,
+          [data-testid="stFormSubmitButton"] button:disabled p,
+          [data-testid="stDownloadButton"] button:hover,
+          [data-testid="stDownloadButton"] button:hover p,
+          [data-testid="stDownloadButton"] button:focus,
+          [data-testid="stDownloadButton"] button:disabled,
+          [data-testid="stDownloadButton"] button:disabled p,
+          [data-testid="stLinkButton"] a:hover,
+          [data-testid="stLinkButton"] a:hover p,
+          [data-testid="stLinkButton"] a:focus,
+          [data-testid="stLinkButton"] a:disabled,
+          [data-testid="stLinkButton"] a:disabled span {
+            color: #FFFFFF !important;
+            background-color: #0B3A5B !important;
+            opacity: 1 !important;
+          }
         </style>
         """,
         unsafe_allow_html=True,
@@ -452,15 +521,16 @@ def _hrsa_note(source_id: str, measure_id: str) -> None:
 
 
 def _slice_controls(rows: list[dict]) -> tuple[str, str]:
-    options = state_options(rows)
-    if st.session_state.slice_state not in options:
-        st.session_state.slice_state = "All"
+    """State is a text field. An empty box means every state."""
+    del rows
     left, right = st.columns(2)
     with left:
-        st.selectbox("State", options, key="slice_state")
+        st.text_input("State code", key="slice_state")
     with right:
         st.text_input("Name contains", key="slice_search")
-    return st.session_state.slice_state, st.session_state.slice_search
+    typed = str(st.session_state.slice_state or "").strip().upper()
+    state = "All" if typed in {"", "ALL"} else typed
+    return state, st.session_state.slice_search
 
 
 def _render_guided() -> None:
@@ -895,7 +965,7 @@ def _render_finish() -> None:
     st.link_button("Source repository", "https://github.com/neelsrejan/care-ops-agent")
 
 
-def _week1_reply(view: dict, question: str = "") -> dict:
+def _week1_reply(view: dict, question: str = "", *, revealed: bool = True) -> dict:
     open_tasks = sum(
         1
         for item in st.session_state.opened
@@ -908,29 +978,48 @@ def _week1_reply(view: dict, question: str = "") -> dict:
         view.get("definition"),
         open_tasks=open_tasks,
     )
-    return agent_turn(1, facts, question)
+    return agent_turn(1, facts, question, revealed=revealed)
 
 
-def _render_week1_talk(view: dict) -> None:
+def _remember_week1(view: dict, question: str, *, shown: bool) -> None:
+    result = _week1_reply(view, question, revealed=shown)
+    st.session_state.last_reply = {
+        "week": 1,
+        "user_text": question,
+        "shown": shown,
+        **result,
+    }
+
+
+def _take_week1_message(view: dict, question: str, *, shown: bool) -> None:
+    text = str(question or "").strip()
+    if not text:
+        return
+    reveal = shown or insight_matches(text, view.get("rows"))
+    if reveal and not shown:
+        st.session_state.shown_week = max(int(st.session_state.shown_week), 1)
+    _remember_week1(view, text, shown=reveal)
+
+
+def _render_week1_talk(view: dict, *, shown: bool) -> None:
     st.subheader("Talk to the agent")
     st.caption("Type a question, or type what you think is going on. The reply uses this week's counts.")
     nonce = int(st.session_state.talk_nonce)
     with st.form("talk-form", clear_on_submit=True):
         message = st.text_input("Your question or insight", key=f"talk-{nonce}")
-        submitted = st.form_submit_button("Tell the agent")
+        submitted = st.form_submit_button("Tell the agent", type="primary")
     if submitted and str(message or "").strip():
-        result = _week1_reply(view, str(message).strip())
-        st.session_state.last_reply = {"week": 1, "user_text": str(message).strip(), **result}
+        _take_week1_message(view, str(message), shown=shown)
         st.session_state.talk_nonce = nonce + 1
         st.rerun()
     st.caption("Or try one of these.")
     for index, prompt in enumerate(example_prompts(1)):
         if st.button(prompt, key=f"ex-1-{index}"):
-            result = _week1_reply(view, prompt)
-            st.session_state.last_reply = {"week": 1, "user_text": prompt, **result}
+            _take_week1_message(view, prompt, shown=shown)
             st.rerun()
     last = st.session_state.last_reply or {}
-    if int(last.get("week") or 0) == 1 and last.get("text"):
+    same_state = "shown" in last and bool(last.get("shown")) == bool(shown)
+    if int(last.get("week") or 0) == 1 and last.get("text") and same_state:
         said = str(last.get("user_text") or "")
         if said and said != "Show me":
             st.markdown("**You said.** " + said)
@@ -938,35 +1027,36 @@ def _render_week1_talk(view: dict) -> None:
         st.caption(agent_caption(last))
 
 
+def _render_gloss(spec) -> None:
+    st.markdown("**What these words mean**")
+    for term, meaning in spec.gloss:
+        st.write(f"**{term}.** {meaning}")
+
+
+def _render_owner() -> None:
+    st.markdown("**Owner sign-in**")
+    st.caption(owner_setup_caption())
+    typed = st.text_input("Owner passcode", type="password", key="owner_passcode")
+    if st.button("Mark this visit as the owner", key="owner-mark"):
+        st.session_state.owner = passcode_matches(typed, os.environ.get("ASANA_OWNER_PASSCODE", ""))
+        _say("This visit is marked as the owner." if st.session_state.owner else "That passcode did not match.")
+        st.rerun()
+
+
 def _render_week_one() -> None:
-    """Week 1 only. The finding stays hidden until Show me."""
+    """Week 1. The chart is on screen immediately. Show me reveals only the finding."""
     spec = WEEKS[0]
     st.progress(1 / 4)
     st.subheader("Week 1 of 4 — Find the gaps")
     st.write(spec.intro)
     if st.session_state.banner and int(st.session_state.banner_week) in (0, 1):
         st.info(st.session_state.banner)
-    with st.expander("What these words mean"):
-        for term, meaning in spec.gloss:
-            st.write(f"**{term}.** {meaning}")
+    _render_gloss(spec)
     shown = int(st.session_state.shown_week) >= 1
-    if not shown:
-        if st.button(spec.show_label, type="primary", key="show-1"):
-            view, error = _load_view()
-            if error or view is None:
-                _data_error(error or "The measure did not load.")
-                return
-            with st.spinner("The agent is reading this week's counts."):
-                result = _week1_reply(view)
-            st.session_state.last_reply = {"week": 1, "user_text": "Show me", **result}
-            st.session_state.shown_week = max(int(st.session_state.shown_week), 1)
-            st.rerun()
-        return
     view, error = _load_view()
     if error or view is None:
         _data_error(error or "The measure did not load.")
     else:
-        _render_week1_talk(view)
         rows = view["rows"]
         st.subheader(view["definition"]["measure_label"])
         _hrsa_note(st.session_state.source_id, st.session_state.measure_id)
@@ -979,7 +1069,23 @@ def _render_week_one() -> None:
         state, search = _slice_controls(rows)
         shown_rows = filter_rows(rows, state=state, search=search)
         _render_table(shown_rows, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
-    if st.button("Next: Diagnose", type="primary", key="week-next"):
+        _render_week1_talk(view, shown=shown)
+    if st.button(spec.show_label, type="primary", key="show-1", disabled=shown):
+        if view is None:
+            return
+        with st.spinner("The agent is reading this week's counts."):
+            result = _week1_reply(view, revealed=True)
+        st.session_state.last_reply = {
+            "week": 1,
+            "user_text": "Show me",
+            "shown": True,
+            **result,
+        }
+        st.session_state.shown_week = max(int(st.session_state.shown_week), 1)
+        st.rerun()
+    if not shown:
+        st.caption("Press Show me to see this week's finding.")
+    if st.button("Next: Diagnose", type="primary", key="week-next", disabled=not shown):
         _clear_banner()
         st.session_state.week = 2
         st.rerun()
@@ -993,13 +1099,7 @@ def _render_weeks() -> None:
     st.session_state.week = week
     if week == 1:
         _render_week_one()
-        with st.expander("Owner sign-in"):
-            st.caption(owner_setup_caption())
-            typed = st.text_input("Owner passcode", type="password", key="owner_passcode")
-            if st.button("Mark this visit as the owner", key="owner-mark"):
-                st.session_state.owner = passcode_matches(typed, os.environ.get("ASANA_OWNER_PASSCODE", ""))
-                _say("This visit is marked as the owner." if st.session_state.owner else "That passcode did not match.")
-                st.rerun()
+        _render_owner()
         return
     if int(st.session_state.banner_week) not in (0, week):
         _clear_banner()
@@ -1008,9 +1108,7 @@ def _render_weeks() -> None:
     st.caption(f"Week {week} of 4. {spec.title}")
     st.subheader(spec.title)
     st.write(spec.intro)
-    with st.expander("What these words mean"):
-        for term, meaning in spec.gloss:
-            st.write(f"**{term}.** {meaning}")
+    _render_gloss(spec)
     if st.session_state.banner and int(st.session_state.banner_week) == week:
         st.info(st.session_state.banner)
     shown = int(st.session_state.shown_week) >= week
@@ -1033,13 +1131,7 @@ def _render_weeks() -> None:
         _clear_banner()
         st.session_state.week = week + 1
         st.rerun()
-    with st.expander("Owner sign-in"):
-        st.caption(owner_setup_caption())
-        typed = st.text_input("Owner passcode", type="password", key="owner_passcode")
-        if st.button("Mark this visit as the owner", key="owner-mark"):
-            st.session_state.owner = passcode_matches(typed, os.environ.get("ASANA_OWNER_PASSCODE", ""))
-            _say("This visit is marked as the owner." if st.session_state.owner else "That passcode did not match.")
-            st.rerun()
+    _render_owner()
 
 
 def main() -> None:

@@ -177,6 +177,7 @@ def _apply(prompt: Prompt) -> None:
         st.session_state.source_id = DEFAULT_SOURCE
         st.session_state.measure_id = measure_for(DEFAULT_FOCUS, DEFAULT_SOURCE)
         st.session_state.last_reply = {}
+        st.session_state.shown_week = 0
     if prompt.focus_id:
         st.session_state.focus_id = prompt.focus_id
         source_id = prompt.source_id or st.session_state.source_id

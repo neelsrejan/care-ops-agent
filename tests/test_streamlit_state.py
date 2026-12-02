@@ -320,5 +320,12 @@ def test_typed_insight_reveals_only_on_a_match():
     app = _click(app, "Start over")
     cleared = _visible(app)
     assert app.session_state["last_reply"] == {}
+    assert app.session_state["shown_week"] == 0
     assert "The furthest behind is" not in cleared
     assert "12.5 points" not in cleared
+    app = _ask(app, "What should we look at next?")
+    again = _visible(app)
+    assert app.session_state["shown_week"] == 0
+    assert "The furthest behind is" not in again
+    assert "Cedar Clinic" not in again
+    assert "12.5 points" not in again

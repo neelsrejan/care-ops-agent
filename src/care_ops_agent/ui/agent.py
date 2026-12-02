@@ -130,18 +130,29 @@ def _name_tokens(name: str) -> list[str]:
     ]
 
 
+def _prompt_words() -> set[str]:
+    words: set[str] = set()
+    for prompt in example_prompts(1):
+        words.update(re.findall(r"[a-z0-9]+", prompt.lower()))
+    return words
+
+
 def insight_matches(message: str, rows: list[dict[str, Any]] | None) -> bool:
     """True when the typed text names the furthest-behind place or its gap."""
     text = re.sub(r"\s+", " ", str(message or "").strip().lower())
     if not text:
         return False
+    prompts = {re.sub(r"\s+", " ", prompt.strip().lower()) for prompt in example_prompts(1)}
+    if text in prompts:
+        return False
     worst = next((row for row in (rows or []) if row.get("gap_pp") is not None), None)
     if worst is None:
         return False
     name = re.sub(r"\s+", " ", str(worst.get("entity_name") or "").strip().lower())
-    tokens = _name_tokens(name)
-    if name and tokens and name in text:
+    if name and name in text:
         return True
+    blocked = _prompt_words()
+    tokens = [part for part in _name_tokens(name) if part not in blocked]
     if any(re.search(rf"\b{re.escape(part)}\b", text) for part in tokens):
         return True
     gap = worst.get("gap_pp")
@@ -161,7 +172,7 @@ def _leaks_finding(text: str, facts: dict[str, Any]) -> bool:
         return True
     name = re.sub(r"\s+", " ", str(facts.get("worst_name") or "").strip().lower())
     tokens = _name_tokens(name)
-    if name and tokens and name in lowered:
+    if name and name in lowered:
         return True
     if any(re.search(rf"\b{re.escape(part)}\b", lowered) for part in tokens):
         return True

@@ -158,9 +158,18 @@ def test_a_name_or_the_gap_matches_the_insight():
     assert insight_matches("Cedar Clinic is the worst", rows)
     assert insight_matches("I think cedar is behind", rows)
     assert insight_matches("the gap is 12.5 points", rows)
+    assert insight_matches("County Health Center is the worst", [
+        {"entity_name": "County Health Center", "gap_pp": 12.5},
+    ])
     assert not insight_matches("", rows)
     assert not insight_matches("   ", rows)
     assert not insight_matches("Where is care worse than the national rate?", rows)
+    assert not insight_matches("Where is care worse than the national rate?", [
+        {"entity_name": "National Health Center", "gap_pp": 12.5},
+    ])
+    assert not insight_matches("How many places have a rate?", [
+        {"entity_name": "Places Community Clinic", "gap_pp": 12.5},
+    ])
     assert not insight_matches("Bravo Clinic is the worst", rows)
     assert not insight_matches("the clinic looks bad", rows)
 

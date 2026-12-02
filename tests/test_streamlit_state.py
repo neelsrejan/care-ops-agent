@@ -141,8 +141,19 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     app = _run(AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=90))
     before = _visible(app)
     assert "Week 1 of 4" in before
-    assert "Talk to the agent" not in before
+    assert "Talk to the agent" in before
     assert "have a rate" not in before
+    assert len(list(app.expander)) == 0
+    assert "stBaseButton-primary" in before and "#FFFFFF" in before
+    order = []
+    for node in app.main:
+        kind = str(getattr(node, "type", "") or "")
+        raw = getattr(node, "value", "")
+        text = raw if isinstance(raw, str) else ""
+        order.append((kind, text))
+    chart_at = next(i for i, (kind, _text) in enumerate(order) if "chart" in kind or "vega" in kind)
+    talk_at = next(i for i, (_kind, text) in enumerate(order) if "Talk to the agent" in text)
+    assert chart_at < talk_at
     app = _click(app, "Show me the gaps")
     after = _visible(app)
     assert "Talk to the agent" in after
@@ -159,7 +170,8 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     app = _click(app, "Show me who is furthest behind")
     app = _click(app, "Back")
     assert "Week 1 of 4" in _visible(app)
-    assert not any(item.label == "Show me the gaps" for item in app.button)
+    show = next(item for item in app.button if item.label == "Show me the gaps")
+    assert show.disabled
     assert any(item.label == "Next: Diagnose" for item in app.button)
     app = _click(app, "Next: Diagnose")
     app = _click(app, "Next: Do the work")

@@ -160,6 +160,14 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     chart_at = next(i for i, (kind, _text) in enumerate(order) if "chart" in kind or "vega" in kind)
     talk_at = next(i for i, (_kind, text) in enumerate(order) if "Talk to the agent" in text)
     assert chart_at < talk_at
+    app = _click(app, "Where is care worse than the national rate?")
+    asked = _visible(app)
+    assert "Talk to the agent" in asked
+    assert "The furthest behind is" not in asked
+    assert "12.5 points" not in asked
+    assert "Cedar Clinic" not in asked
+    assert "Answer only from this summary" not in asked
+    assert app.session_state["shown_week"] == 0
     app = _click(app, "Show me the gaps")
     after = _visible(app)
     assert "Talk to the agent" in after
@@ -203,3 +211,114 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     for needle in _FORBIDDEN:
         assert needle not in shown
     assert not app.exception
+
+
+def _ask(app, text: str):
+    next(item for item in app.text_input if item.label == "Your question or insight").set_value(text)
+    next(item for item in app.button if item.label == "Tell the agent").click()
+    app.run()
+    assert not app.exception, app.exception
+    return app
+
+
+def test_typed_insight_reveals_only_on_a_match():
+    """A matching typed answer is Show me. A wrong one leaves the finding hidden."""
+    from streamlit.testing.v1 import AppTest
+
+    def page() -> None:
+        import streamlit as st
+        import streamlit_app as app
+        from care_ops_agent.public.walkthrough import Prompt
+
+        view = {
+            "note": {"text": "Numeric note.", "fidelity": {"ok": True}, "backend": "deterministic"},
+            "rows": [{
+                "entity_name": "Cedar Clinic",
+                "entity_id": "030050",
+                "state": "TX",
+                "gap_pp": 12.5,
+                "rate": 0.4,
+                "numerator": 40,
+                "denominator": 100,
+                "worse": True,
+                "status": "",
+            }],
+            "summary": {
+                "n_entities": 2,
+                "n_with_rate": 2,
+                "n_worse": 1,
+                "threshold_pp": 5,
+                "comparator": 0.275,
+                "pooled_numerator": 40,
+                "pooled_denominator": 100,
+            },
+            "definition": {
+                "measure_label": "Diabetes poor control",
+                "source_label": "HRSA UDS health centers",
+                "year": 2025,
+            },
+            "source": {},
+        }
+        app._load_view = lambda: (view, None)
+        st.session_state.visit_id = "abc123"
+        app._init_state()
+        if st.button("Start over"):
+            app._apply(Prompt(
+                id="start-over",
+                label="Start over",
+                reset=True,
+                goto="brief",
+                clear_slice=True,
+            ))
+        app._render_weeks()
+
+    app = AppTest.from_function(page, default_timeout=30).run()
+    assert not app.exception, app.exception
+    assert "Talk to the agent" in _visible(app)
+    assert "The furthest behind is" not in _visible(app)
+    app.session_state["last_reply"] = {
+        "week": 1,
+        "user_text": "Show me",
+        "shown": True,
+        "text": "The furthest behind is Cedar Clinic at 40.0 percent, 12.5 points worse.",
+        "backend": "deterministic",
+        "fallback_reason": None,
+        "fidelity": {"ok": True},
+    }
+    app.session_state["shown_week"] = 0
+    app = app.run()
+    assert not app.exception, app.exception
+    stored = _visible(app)
+    assert "Talk to the agent" in stored
+    assert "The furthest behind is" not in stored
+    assert "12.5 points" not in stored
+    assert app.session_state["shown_week"] == 0
+
+    app = _ask(app, "Bravo Clinic is the worst")
+    wrong = _visible(app)
+    assert app.session_state["shown_week"] == 0
+    assert "The furthest behind is" not in wrong
+    assert "12.5 points" not in wrong
+    assert "Cedar Clinic" not in wrong
+    assert "Answer only from this summary" not in wrong
+    assert "Look at the chart and table above" in wrong
+    assert "Talk to the agent" in wrong
+
+    app = _ask(app, "   ")
+    assert app.session_state["shown_week"] == 0
+    assert "The furthest behind is" not in _visible(app)
+
+    app = _ask(app, "Cedar Clinic is the worst")
+    found = _visible(app)
+    assert app.session_state["shown_week"] >= 1
+    assert "The furthest behind is" in found
+    assert "Cedar Clinic" in found
+    assert "12.5 points" in found
+    show = next(item for item in app.button if item.label == "Show me the gaps")
+    assert show.disabled
+
+    app = _click(app, "Start over")
+    cleared = _visible(app)
+    assert app.session_state["last_reply"] == {}
+    assert "The furthest behind is" not in cleared
+    assert "12.5 points" not in cleared

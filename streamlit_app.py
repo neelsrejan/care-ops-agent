@@ -32,7 +32,13 @@ from care_ops_agent.act import (
     seed_keys,
 )
 from care_ops_agent.export.sheet import table_xlsx
-from care_ops_agent.ui.agent import agent_caption, agent_facts, agent_turn, example_prompts
+from care_ops_agent.ui.agent import (
+    agent_caption,
+    agent_facts,
+    agent_turn,
+    example_prompts,
+    insight_matches,
+)
 from care_ops_agent.ui.plain import (
     chart_label,
     closed_sentence,
@@ -170,6 +176,7 @@ def _apply(prompt: Prompt) -> None:
         st.session_state.focus_id = DEFAULT_FOCUS
         st.session_state.source_id = DEFAULT_SOURCE
         st.session_state.measure_id = measure_for(DEFAULT_FOCUS, DEFAULT_SOURCE)
+        st.session_state.last_reply = {}
     if prompt.focus_id:
         st.session_state.focus_id = prompt.focus_id
         source_id = prompt.source_id or st.session_state.source_id
@@ -957,7 +964,7 @@ def _render_finish() -> None:
     st.link_button("Source repository", "https://github.com/neelsrejan/care-ops-agent")
 
 
-def _week1_reply(view: dict, question: str = "") -> dict:
+def _week1_reply(view: dict, question: str = "", *, revealed: bool = True) -> dict:
     open_tasks = sum(
         1
         for item in st.session_state.opened
@@ -970,7 +977,27 @@ def _week1_reply(view: dict, question: str = "") -> dict:
         view.get("definition"),
         open_tasks=open_tasks,
     )
-    return agent_turn(1, facts, question)
+    return agent_turn(1, facts, question, revealed=revealed)
+
+
+def _remember_week1(view: dict, question: str, *, shown: bool) -> None:
+    result = _week1_reply(view, question, revealed=shown)
+    st.session_state.last_reply = {
+        "week": 1,
+        "user_text": question,
+        "shown": shown,
+        **result,
+    }
+
+
+def _take_week1_message(view: dict, question: str, *, shown: bool) -> None:
+    text = str(question or "").strip()
+    if not text:
+        return
+    reveal = shown or insight_matches(text, view.get("rows"))
+    if reveal and not shown:
+        st.session_state.shown_week = max(int(st.session_state.shown_week), 1)
+    _remember_week1(view, text, shown=reveal)
 
 
 def _render_week1_talk(view: dict, *, shown: bool) -> None:
@@ -981,19 +1008,18 @@ def _render_week1_talk(view: dict, *, shown: bool) -> None:
         message = st.text_input("Your question or insight", key=f"talk-{nonce}")
         submitted = st.form_submit_button("Tell the agent", type="primary")
     if submitted and str(message or "").strip():
-        result = _week1_reply(view, str(message).strip())
-        st.session_state.last_reply = {"week": 1, "user_text": str(message).strip(), **result}
+        _take_week1_message(view, str(message), shown=shown)
         st.session_state.talk_nonce = nonce + 1
         st.rerun()
     st.caption("Or try one of these.")
     for index, prompt in enumerate(example_prompts(1)):
         if st.button(prompt, key=f"ex-1-{index}"):
-            result = _week1_reply(view, prompt)
-            st.session_state.last_reply = {"week": 1, "user_text": prompt, **result}
+            _take_week1_message(view, prompt, shown=shown)
             st.rerun()
     last = st.session_state.last_reply or {}
-    said = str(last.get("user_text") or "")
-    if int(last.get("week") or 0) == 1 and last.get("text") and (said != "Show me" or shown):
+    same_state = "shown" in last and bool(last.get("shown")) == bool(shown)
+    if int(last.get("week") or 0) == 1 and last.get("text") and same_state:
+        said = str(last.get("user_text") or "")
         if said and said != "Show me":
             st.markdown("**You said.** " + said)
         st.markdown(str(last["text"]))
@@ -1047,8 +1073,13 @@ def _render_week_one() -> None:
         if view is None:
             return
         with st.spinner("The agent is reading this week's counts."):
-            result = _week1_reply(view)
-        st.session_state.last_reply = {"week": 1, "user_text": "Show me", **result}
+            result = _week1_reply(view, revealed=True)
+        st.session_state.last_reply = {
+            "week": 1,
+            "user_text": "Show me",
+            "shown": True,
+            **result,
+        }
         st.session_state.shown_week = max(int(st.session_state.shown_week), 1)
         st.rerun()
     if not shown:

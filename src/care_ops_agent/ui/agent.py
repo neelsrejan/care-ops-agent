@@ -17,6 +17,21 @@ AGENT_SYSTEM = (
 )
 MAX_QUESTION_CHARS = 500
 LONG_QUESTION_NOTE = "That question is too long to send. Try a shorter one."
+_INTERNAL_LINE = re.compile(r"answer only from this summary\.?", re.IGNORECASE)
+_VISIBLE_KEYS = frozenset({
+    "n_entities",
+    "n_with_rate",
+    "reporting_year",
+    "source_label",
+    "noun",
+    "national_percent",
+})
+_GENERIC_NAME_WORDS = frozenset({
+    "clinic", "health", "center", "hospital", "medical", "county", "care", "the", "and",
+})
+_PRE_SHOW_NUDGE = (
+    "Look at the chart and table above, then tell me where you think care is worst, or press Show me."
+)
 
 
 def example_prompts(week: int) -> list[str]:
@@ -90,13 +105,82 @@ def agent_facts(
     return facts
 
 
-def agent_draft(week: int, facts: dict[str, Any]) -> str:
+def public_facts(facts: dict[str, Any]) -> dict[str, Any]:
+    """Counts and the national rate. The named center and the gap stay out."""
+    return {key: value for key, value in facts.items() if key in _VISIBLE_KEYS}
+
+
+def _number_token(value: float) -> str:
+    token = f"{round(float(value), 1):.1f}"
+    if token.endswith(".0"):
+        return token[:-2]
+    return token
+
+
+def _has_number(text: str, value: float) -> bool:
+    token = re.escape(_number_token(value))
+    return re.search(rf"(?<![\d.]){token}(?!\d)", text) is not None
+
+
+def _name_tokens(name: str) -> list[str]:
+    return [
+        part
+        for part in re.split(r"[^a-z0-9]+", name)
+        if len(part) >= 4 and part not in _GENERIC_NAME_WORDS
+    ]
+
+
+def insight_matches(message: str, rows: list[dict[str, Any]] | None) -> bool:
+    """True when the typed text names the furthest-behind place or its gap."""
+    text = re.sub(r"\s+", " ", str(message or "").strip().lower())
+    if not text:
+        return False
+    worst = next((row for row in (rows or []) if row.get("gap_pp") is not None), None)
+    if worst is None:
+        return False
+    name = re.sub(r"\s+", " ", str(worst.get("entity_name") or "").strip().lower())
+    tokens = _name_tokens(name)
+    if name and tokens and name in text:
+        return True
+    if any(re.search(rf"\b{re.escape(part)}\b", text) for part in tokens):
+        return True
+    gap = worst.get("gap_pp")
+    if gap is None or not re.search(r"\b(gap|worse|behind|points)\b", text):
+        return False
+    return _has_number(text, float(gap))
+
+
+def _strip_internal(text: str) -> str:
+    cleaned = _INTERNAL_LINE.sub(" ", str(text or ""))
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
+
+def _leaks_finding(text: str, facts: dict[str, Any]) -> bool:
+    lowered = text.lower()
+    if "furthest behind" in lowered or "points worse" in lowered:
+        return True
+    name = re.sub(r"\s+", " ", str(facts.get("worst_name") or "").strip().lower())
+    tokens = _name_tokens(name)
+    if name and tokens and name in lowered:
+        return True
+    if any(re.search(rf"\b{re.escape(part)}\b", lowered) for part in tokens):
+        return True
+    gap = facts.get("worst_gap_pp")
+    return gap is not None and _has_number(lowered, float(gap))
+
+
+def agent_draft(week: int, facts: dict[str, Any], *, revealed: bool = True) -> str:
     """A reply that already contains every number. A model may only rephrase it."""
     noun = str(facts.get("noun") or "places")
     sentences = [
         f"I looked at {facts['source_label']} for {facts['reporting_year']}.",
         f"{facts['n_with_rate']} of {facts['n_entities']} {noun} have a rate.",
     ]
+    if not revealed:
+        if "national_percent" in facts:
+            sentences.append(f"The national rate is {facts['national_percent']} percent.")
+        sentences.append(_PRE_SHOW_NUDGE)
+        return " ".join(sentences)
     if "national_percent" in facts:
         sentences.append(f"The national rate is {facts['national_percent']} percent.")
         sentences.append(
@@ -132,21 +216,39 @@ def agent_draft(week: int, facts: dict[str, Any]) -> str:
     return " ".join(sentences)
 
 
-def agent_turn(week: int, facts: dict[str, Any], question: str = "") -> dict[str, Any]:
+def agent_turn(
+    week: int,
+    facts: dict[str, Any],
+    question: str = "",
+    *,
+    revealed: bool = True,
+) -> dict[str, Any]:
     """The question is included with its digits removed, so it cannot smuggle a new number."""
-    draft = agent_draft(week, facts)
+    public = facts if revealed else public_facts(facts)
+    draft = agent_draft(week, public, revealed=revealed)
     if len(str(question or "")) > MAX_QUESTION_CHARS:
-        checked = check_narrative(draft, facts)
+        checked = check_narrative(draft, public)
         return {
-            "text": draft,
+            "text": _strip_internal(draft),
             "backend": "deterministic",
             "fidelity": checked.to_dict(),
             "fallback_reason": LONG_QUESTION_NOTE,
         }
     asked = re.sub(r"\d+(?:\.\d+)?", "a number", str(question or "")).strip()
     if asked and asked.lower() != "show me":
-        draft = f"The person asked: {asked} Answer only from this summary. {draft}"
-    return narrate(draft, facts, system_prompt=AGENT_SYSTEM)
+        draft = f"The person asked: {asked} {draft}"
+    result = narrate(draft, public, system_prompt=AGENT_SYSTEM)
+    text = _strip_internal(str(result.get("text") or "")) or _strip_internal(draft)
+    if not revealed and _leaks_finding(text, facts):
+        checked = check_narrative(draft, public)
+        return {
+            "text": _strip_internal(draft),
+            "backend": "deterministic",
+            "fidelity": checked.to_dict(),
+            "fallback_reason": "The hosted model changed a number.",
+        }
+    result["text"] = text
+    return result
 
 
 def agent_caption(result: dict[str, Any]) -> str:

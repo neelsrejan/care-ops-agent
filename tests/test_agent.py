@@ -1,7 +1,14 @@
 """Week 1 agent replies. A missing key stays on the written summary and never leaks."""
 
 from care_ops_agent.llm import narrate
-from care_ops_agent.ui.agent import agent_caption, agent_draft, agent_facts, agent_turn
+from care_ops_agent.ui.agent import (
+    agent_caption,
+    agent_draft,
+    agent_facts,
+    agent_turn,
+    insight_matches,
+    public_facts,
+)
 
 
 def _facts():
@@ -19,9 +26,11 @@ def test_a_question_is_included_without_its_digits():
     result = agent_turn(1, facts, "Is the rate 99 percent there?")
     assert result["fidelity"]["ok"]
     assert "The person asked:" in result["text"]
+    assert "Answer only from this summary" not in result["text"]
     assert "99" not in result["text"]
     show = agent_turn(1, facts, "Show me")
     assert "The person asked:" not in show["text"]
+    assert "Answer only from this summary" not in show["text"]
 
 
 def test_week1_facts_omit_later_week_counts():
@@ -80,6 +89,80 @@ def test_spelled_number_falls_back(monkeypatch):
     assert result["backend"] == "deterministic"
     assert result["fallback_reason"] == "The hosted model changed a number."
     assert "ninety" not in result["text"]
+
+
+def test_pre_show_reply_keeps_the_finding_out(monkeypatch):
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    seen = {}
+
+    def rewrite(api_key, model, system, user):
+        seen["user"] = user
+        return user.replace("I looked", "I read")
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", rewrite)
+    facts = _facts()
+    result = agent_turn(1, facts, "Where is care worse than the national rate?", revealed=False)
+    assert result["backend"] == "groq"
+    assert result["fidelity"]["ok"]
+    sent = seen["user"]
+    for needle in (
+        "Cedar Clinic",
+        "12.5",
+        "furthest behind",
+        "points worse",
+        "Answer only from this summary",
+        "worst_name",
+    ):
+        assert needle not in sent
+        assert needle not in result["text"]
+    assert "Look at the chart and table above" in result["text"]
+    assert set(public_facts(facts)) <= {
+        "n_entities",
+        "n_with_rate",
+        "reporting_year",
+        "source_label",
+        "noun",
+        "national_percent",
+    }
+    assert "worst_name" not in public_facts(facts)
+    assert "n_worse" not in public_facts(facts)
+
+    def leak(api_key, model, system, user):
+        return (
+            "The furthest behind is Cedar Clinic at 40.0 percent, 12.5 points worse. "
+            "Answer only from this summary."
+        )
+
+    def named_only(api_key, model, system, user):
+        return "Cedar Clinic is the one to look at."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", named_only)
+    named = agent_turn(1, facts, "Where is care worse than the national rate?", revealed=False)
+    assert named["backend"] == "deterministic"
+    assert "Cedar Clinic" not in named["text"]
+    assert "Look at the chart and table above" in named["text"]
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", leak)
+    hidden = agent_turn(1, facts, "Where is care worse than the national rate?", revealed=False)
+    assert hidden["backend"] == "deterministic"
+    assert "Cedar Clinic" not in hidden["text"]
+    assert "furthest behind" not in hidden["text"].lower()
+    assert "12.5" not in hidden["text"]
+    assert "Answer only from this summary" not in hidden["text"]
+    assert "Look at the chart and table above" in hidden["text"]
+
+
+def test_a_name_or_the_gap_matches_the_insight():
+    rows = [{"entity_name": "Cedar Clinic", "gap_pp": 12.5, "rate": 0.4}]
+    assert insight_matches("Cedar Clinic is the worst", rows)
+    assert insight_matches("I think cedar is behind", rows)
+    assert insight_matches("the gap is 12.5 points", rows)
+    assert not insight_matches("", rows)
+    assert not insight_matches("   ", rows)
+    assert not insight_matches("Where is care worse than the national rate?", rows)
+    assert not insight_matches("Bravo Clinic is the worst", rows)
+    assert not insight_matches("the clinic looks bad", rows)
 
 
 def test_draft_uses_only_computed_numbers():

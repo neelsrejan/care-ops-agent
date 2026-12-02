@@ -239,6 +239,70 @@ def test_the_model_sees_chart_bars_and_cannot_name_the_hidden_one(monkeypatch):
     assert "Place 0" in seen["user"]
 
 
+def test_pre_show_hides_a_tied_gap_a_filter_name_and_keeps_a_visible_bar(monkeypatch):
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    tied = [
+        {"entity_name": "Cedar Clinic", "state": "TX", "gap_pp": 12.5, "rate": 0.4},
+        {"entity_name": "Maple Clinic", "state": "TX", "gap_pp": 12.5, "rate": 0.4},
+        {"entity_name": "Oak Clinic", "state": "TX", "gap_pp": 8.0, "rate": 0.28},
+    ]
+    facts = agent_facts(
+        1,
+        {"n_entities": 3, "n_with_rate": 3, "n_worse": 2, "threshold_pp": 5, "comparator": 0.2},
+        sorted(tied, key=lambda row: -row["gap_pp"]),
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    quiet = agent_turn(1, facts, "Where is care worse than the national rate?", revealed=False, rows=tied)
+    assert "12.5" not in quiet["text"]
+    assert "Maple Clinic" not in quiet["text"]
+    assert "Cedar Clinic" not in quiet["text"]
+    assert "Oak Clinic" in quiet["text"]
+
+    seen = {}
+
+    def stub(api_key, model, system, user):
+        seen["user"] = user
+        return "Cedar Park Health is 11.0 points from the national rate of 20.0 percent."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", stub)
+    shared = [
+        {"entity_name": "Cedar Ridge Clinic", "state": "TX", "gap_pp": 20.0, "rate": 0.45},
+        {"entity_name": "Cedar Park Health", "state": "TX", "gap_pp": 11.0, "rate": 0.36},
+        {"entity_name": "Oak Clinic", "state": "TX", "gap_pp": 8.0, "rate": 0.33},
+    ]
+    shared_facts = agent_facts(
+        1,
+        {"n_entities": 3, "n_with_rate": 3, "n_worse": 2, "threshold_pp": 5, "comparator": 0.2},
+        sorted(shared, key=lambda row: -row["gap_pp"]),
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    kept = agent_turn(
+        1,
+        shared_facts,
+        "What is the gap at Cedar Park Health?",
+        revealed=False,
+        rows=shared,
+        search="Cedar Ridge Clinic",
+    )
+    assert kept["backend"] == "groq"
+    assert "Cedar Park Health" in kept["text"]
+    assert "Cedar Ridge" not in seen["user"]
+    assert "name_contains" in seen["user"]
+    assert '"name_contains": ""' in seen["user"] or '"name_contains":""' in seen["user"]
+    asked = agent_turn(
+        1,
+        shared_facts,
+        "Which place has a 11.0 point gap?",
+        revealed=False,
+        rows=shared,
+    )
+    assert "Question: Which place has a 11.0 point gap?" in seen["user"]
+    assert asked["backend"] == "groq"
+
+
 def test_a_name_or_the_gap_matches_the_insight():
     rows = [{"entity_name": "Cedar Clinic", "gap_pp": 12.5, "rate": 0.4}]
     assert insight_matches("Cedar Clinic is the worst", rows)

@@ -114,10 +114,22 @@ def public_facts(facts: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in facts.items() if key in _VISIBLE_KEYS}
 
 
-def _has_number(text: str, value: float) -> bool:
+def _number_hits(text: str, value: float):
     target = round(float(value), 1)
     for match in re.finditer(r"(?<![\d.])(\d+(?:\.\d+)?)(?!\d)", text):
         if abs(round(float(match.group(1)), 1) - target) <= 0.05:
+            yield match
+
+
+def _has_number(text: str, value: float) -> bool:
+    return next(_number_hits(text, value), None) is not None
+
+
+def _states_gap(text: str, value: float) -> bool:
+    """True when the gap's digits are used as a gap, not as the national rate."""
+    for match in _number_hits(text, value):
+        window = text[max(0, match.start() - 16): match.end() + 20]
+        if re.search(r"\b(gap|points|worse)\b", window):
             return True
     return False
 
@@ -179,10 +191,10 @@ def _leaks_finding(text: str, facts: dict[str, Any]) -> bool:
     if name and (name in lowered or (flat_name and flat_name in _flat(text))):
         return True
     tokens = _name_tokens(name)
-    if any(re.search(rf"\b{re.escape(part)}\b", lowered) for part in tokens):
+    if tokens and all(re.search(rf"\b{re.escape(part)}\b", lowered) for part in tokens):
         return True
     gap = facts.get("worst_gap_pp")
-    return gap is not None and _has_number(lowered, float(gap))
+    return gap is not None and _states_gap(lowered, float(gap))
 
 
 def agent_draft(week: int, facts: dict[str, Any], *, revealed: bool = True) -> str:
@@ -244,11 +256,25 @@ def _bar(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _is_worst(bar: dict[str, Any], facts: dict[str, Any]) -> bool:
+    """The named center, and every bar that shares its gap, stay hidden before Show me."""
     name = str(facts.get("worst_name") or "").strip().lower()
     if name and bar["name"].strip().lower() == name:
         return True
     gap = facts.get("worst_gap_pp")
-    return gap is not None and bar["gap_pp"] == gap and not name
+    if gap is None or bar.get("gap_pp") is None:
+        return False
+    return abs(float(bar["gap_pp"]) - float(gap)) <= 0.05
+
+
+def _visible_search(search: str, facts: dict[str, Any], *, revealed: bool) -> str:
+    text = str(search or "").strip()
+    if revealed or not text:
+        return text
+    name = str(facts.get("worst_name") or "").strip().lower()
+    needle = text.lower()
+    if name and (name in needle or (len(needle) >= 4 and needle in name)):
+        return ""
+    return text
 
 
 def page_context(
@@ -289,7 +315,7 @@ def page_context(
         "n_entities": base.get("n_entities"),
         "n_with_rate": base.get("n_with_rate"),
         "national_percent": base.get("national_percent"),
-        "filters": {"state_code": state, "name_contains": search},
+        "filters": {"state_code": state, "name_contains": _visible_search(search, facts, revealed=revealed)},
         "chart": {
             "n_bars": len(ranked),
             "x_axis": "Points worse than the national rate",
@@ -335,8 +361,13 @@ def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) 
         parts.append(f"Bars I can use: {listed}.")
         if gaps:
             parts.append(f"Those gaps run from {min(gaps)} to {max(gaps)} points.")
-    if not revealed and chart["hidden_bars"]:
+    hidden = int(chart["hidden_bars"] or 0)
+    if not revealed and hidden == 1:
         parts.append("One place is still hidden. Press Show me, or name that place, to see the widest gap.")
+    elif not revealed and hidden > 1:
+        parts.append(
+            f"{hidden} places are still hidden. Press Show me, or name one of them, to see the widest gap."
+        )
     furthest = context.get("furthest") or {}
     if revealed and furthest.get("name"):
         parts.append(
@@ -389,8 +420,9 @@ def agent_turn(
     if len(raw) > MAX_QUESTION_CHARS:
         answer = _fallback_answer("", context, revealed=revealed)
         return _grounded(answer, context, reason=LONG_QUESTION_NOTE)
-    asked = re.sub(r"\d+(?:\.\d+)?", "a number", raw).strip()
-    answer = _fallback_answer(asked, context, revealed=revealed)
+    asked = raw.strip()
+    safe_asked = re.sub(r"\d+(?:\.\d+)?", "a number", asked).strip()
+    answer = _fallback_answer(safe_asked, context, revealed=revealed)
     payload = (
         "Look at the chart and table above.\nQuestion: "
         + (asked or "Show me the finding.")

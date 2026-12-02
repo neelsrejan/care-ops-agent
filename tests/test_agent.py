@@ -630,6 +630,44 @@ def test_later_weeks_hide_the_count_until_show_me(monkeypatch):
     assert seen["w4_size"] <= PROMPT_TOKEN_CAP
     print(f"week4_shown_prompt_tokens={seen['w4_size']}")
 
+    def bare_gap(api_key, model, system, user):
+        return "The widest bar is 49.8. Look next at the wider bars."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", bare_gap)
+    echoed = agent_turn(2, facts2, "Is it 49.8?", revealed=False, rows=rows)
+    assert "49.8" not in echoed["text"]
+    assert "wider bars" in echoed["text"]
+    assert not reveal_on_insight(2, "Is it 49.8?", ranked)
+
+    def open_zero(api_key, model, system, user):
+        return "There are 0 still open from this visit. The spreadsheet is the review list."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", open_zero)
+    quiet = agent_turn(3, facts3, "Should we open a task?", revealed=False, rows=rows)
+    assert "0 still open" not in quiet["text"]
+    assert "review list" in quiet["text"]
+
+    def paraphrase(api_key, model, system, user):
+        return "The close-out is 4. It resolves 4. The owner's list stays as it is."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", paraphrase)
+    paraphrased = agent_turn(4, facts4, "Are 4 places worse?", revealed=False, rows=rows)
+    assert "close-out is 4" not in paraphrased["text"]
+    assert "resolves 4" not in paraphrased["text"]
+    assert "owner's list" in paraphrased["text"]
+
+    def mixed_gap(api_key, model, system, user):
+        return (
+            "Resolve closes 4 tasks from this visit. "
+            "A task at 4 points would be outside the visible gaps."
+        )
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", mixed_gap)
+    mixed = agent_turn(4, facts4, "Are 4 places worse?", revealed=False, rows=rows)
+    assert mixed["backend"] == "groq"
+    assert "4 tasks" not in mixed["text"]
+    assert "4 points" in mixed["text"]
+
 
 def test_a_name_or_the_gap_matches_the_insight():
     rows = [{"entity_name": "Cedar Clinic", "gap_pp": 12.5, "rate": 0.4}]

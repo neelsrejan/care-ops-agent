@@ -205,7 +205,12 @@ def _leaks_finding(text: str, facts: dict[str, Any]) -> bool:
     if tokens and all(re.search(rf"\b{re.escape(part)}\b", lowered) for part in tokens):
         return True
     gap = facts.get("worst_gap_pp")
-    return gap is not None and _states_gap(lowered, float(gap))
+    if gap is None or not _has_number(lowered, float(gap)):
+        return False
+    national = facts.get("national_percent")
+    if national is not None and abs(float(national) - float(gap)) <= 0.05:
+        return _states_gap(lowered, float(gap))
+    return True
 
 
 def agent_draft(week: int, facts: dict[str, Any], *, revealed: bool = True) -> str:
@@ -624,12 +629,21 @@ def _sentences(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
 
 
-_HIDDEN_COUNT = re.compile(r"\b(tasks?|resolve)\b", re.IGNORECASE)
+_COUNT_TOPIC = re.compile(
+    r"\b(tasks?|resolv\w*|close-?outs?|still open|open from)\b",
+    re.IGNORECASE,
+)
 
 
 def _leaks_hidden_count(text: str) -> bool:
-    """A task or close-out count. The digit may already appear on the page for another reason."""
-    return bool(_HIDDEN_COUNT.search(text) and re.search(r"\d", text))
+    """A task or close-out count. A number used as a gap, in points, stays."""
+    if not _COUNT_TOPIC.search(text):
+        return False
+    hits = list(re.finditer(r"(?<![\d.])(\d+(?:\.\d+)?)(?!\d)", text))
+    return any(
+        not re.search(r"\b(gap|points|worse)\b", text[max(0, hit.start() - 16): hit.end() + 20], re.IGNORECASE)
+        for hit in hits
+    )
 
 
 def _kept_model_text(

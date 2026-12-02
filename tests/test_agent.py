@@ -29,7 +29,7 @@ def test_a_question_is_included_without_its_digits():
     facts = _facts()
     result = agent_turn(1, facts, "Is the rate 99 percent there?")
     assert result["fidelity"]["ok"]
-    assert 'You asked: "Is the rate 99 percent there?"' in result["text"] or "You asked: Is the rate 99 percent there?" in result["text"]
+    assert "You asked:" not in result["text"]
     assert "Answer only from this summary" not in result["text"]
     assert "20.0" in result["text"]
     show = agent_turn(1, facts, "Show me")
@@ -208,7 +208,7 @@ def test_a_chart_question_uses_the_bars_and_the_gate_holds():
     question = "Are about 15 places off by approximately 25 points from the national average?"
     hidden = agent_turn(1, facts, question, revealed=False, rows=rows)
     assert hidden["fallback_reason"] == "A hosted model is not configured."
-    assert "You asked:" in hidden["text"]
+    assert "You asked:" not in hidden["text"]
     assert "15 bars" in hidden["text"]
     assert "Place 13" in hidden["text"]
     assert "BRISTOL BAY BOROUGH" not in hidden["text"]
@@ -386,7 +386,7 @@ def test_fallback_quotes_the_question_and_places_the_claim():
     question = "about 15 places are off by approximately 25 points from the national average."
     reply = agent_turn(1, facts, question, revealed=False, rows=rows)
     assert "a number" not in reply["text"]
-    assert question in reply["text"]
+    assert "You asked:" not in reply["text"]
     assert "15 bars" in reply["text"]
     assert "24.6" in reply["text"]
     assert "roughly the low end" in reply["text"]
@@ -444,13 +444,21 @@ def test_the_fifteen_bar_prompt_stays_under_the_token_cap():
     assert "numerator" not in user
     assert "Table Row" not in user
     assert "49.8" in user
+    assert "quote_25.0" in user
+    assert "gap_median=" in user
+    assert "chart_share_percent=1.6" in user
+    assert "within_points=3" in user
+    revealed_size = size
     hidden = page_context(facts, rows, revealed=False, table_rows=rows + extra, search="BRISTOL BAY BOROUGH")
     _system, user, size = build_model_prompt("What should we look at next?", hidden)
     assert size <= PROMPT_TOKEN_CAP
     assert "BRISTOL BAY BOROUGH" not in user
     assert "49.8" not in user
     assert "Health Center 13" in user
-    print(f"revealed_prompt_tokens={size}")
+    assert "gap_median=" in user
+    assert "visible_bars=14" in user
+    print(f"revealed_prompt_tokens={revealed_size}")
+    print(f"hidden_prompt_tokens={size}")
 
 
 def test_a_rate_limit_is_busy_and_is_not_retried(monkeypatch):
@@ -472,6 +480,90 @@ def test_a_rate_limit_is_busy_and_is_not_retried(monkeypatch):
     assert result["fallback_reason"] == "The hosted model was busy (rate limit)."
     assert agent_caption(result) == "The hosted model was busy (rate limit); this answer uses the page figures."
     assert "test-key-value" not in str(result)
+
+
+def test_mocked_answers_judge_the_claim_and_suggest_a_next_step(monkeypatch):
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    rows = _official_fifteen()
+    facts = agent_facts(
+        1,
+        {"n_entities": 958, "n_with_rate": 900, "n_worse": 40, "threshold_pp": 5, "comparator": 0.261},
+        sorted(rows, key=lambda row: -row["gap_pp"]),
+        {"source_label": "HRSA UDS health centers", "year": 2024},
+        open_tasks=0,
+    )
+    claim = "about 15 places are off by approximately 25 points from the national average."
+
+    def judge(api_key, model, system, user):
+        assert "at_least=" in user
+        assert "within_3=" in user
+        assert "gap_median=" in user
+        assert "chart_share_percent=" in user
+        return (
+            "The claim is only partly supported. "
+            "The visible gaps run from 24.6 to 37.6 points, so 25 is near the low end, not every bar. "
+            "The widest place is still hidden. Look next at the wider bars before opening work."
+        )
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", judge)
+    judged = agent_turn(1, facts, claim, revealed=False, rows=rows)
+    assert judged["backend"] == "groq"
+    assert judged["fallback_reason"] is None
+    assert "partly supported" in judged["text"]
+    assert "You asked:" not in judged["text"]
+    assert "BRISTOL" not in judged["text"]
+    assert "49.8" not in judged["text"]
+
+    def nxt(api_key, model, system, user):
+        return "Look next at the wider visible bars, from 24.6 to 37.6 points. The widest place is still hidden."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", nxt)
+    suggested = agent_turn(1, facts, "What should we look at next?", revealed=False, rows=rows)
+    assert suggested["backend"] == "groq"
+    assert "Look next" in suggested["text"]
+    assert "You asked:" not in suggested["text"]
+    assert "Bars I can use" not in suggested["text"]
+
+    def mixed(api_key, model, system, user):
+        return "The invented gap is 99 points. Look next at the wider bars, from 24.6 to 37.6 points."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", mixed)
+    trimmed = agent_turn(1, facts, "What should we look at next?", revealed=False, rows=rows)
+    assert trimmed["backend"] == "groq"
+    assert "99" not in trimmed["text"]
+    assert "24.6" in trimmed["text"]
+    assert "left out" in agent_caption(trimmed)
+
+    def named(api_key, model, system, user):
+        return (
+            "BRISTOL BAY BOROUGH is 49.8 points worse. "
+            "Look next at the wider bars, from 24.6 to 37.6 points."
+        )
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", named)
+    gated = agent_turn(1, facts, "What should we look at next?", revealed=False, rows=rows)
+    assert gated["backend"] == "groq"
+    assert "BRISTOL" not in gated["text"]
+    assert "49.8" not in gated["text"]
+    assert "24.6" in gated["text"]
+
+    def spelled(api_key, model, system, user):
+        return "A dozen bars sit near 25 points. Look next at the wider bars, from 24.6 to 37.6 points."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", spelled)
+    worded = agent_turn(1, facts, "What should we look at next?", revealed=False, rows=rows)
+    assert "dozen" not in worded["text"]
+    assert "24.6" in worded["text"]
+    assert worded["backend"] == "groq"
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_BACKEND", raising=False)
+    fallback = agent_turn(1, facts, "What should we look at next?", revealed=False, rows=rows)
+    assert fallback["backend"] == "deterministic"
+    assert "You asked:" not in fallback["text"]
+    assert "Look next at the wider bars" in fallback["text"]
+    assert "BRISTOL" not in fallback["text"]
 
 
 def test_a_name_or_the_gap_matches_the_insight():

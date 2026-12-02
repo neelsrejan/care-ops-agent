@@ -153,8 +153,8 @@ def ask_model(system: str, user: str, facts: dict[str, Any]) -> dict[str, Any] |
     checked = check_narrative(text, facts)
     if not checked.ok or _adds_number_word(text, user):
         return {
-            "text": "",
-            "backend": "deterministic",
+            "text": text,
+            "backend": "groq",
             "fidelity": checked.to_dict(),
             "fallback_reason": "The hosted model changed a number.",
         }

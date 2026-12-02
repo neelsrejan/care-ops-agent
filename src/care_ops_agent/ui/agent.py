@@ -8,15 +8,19 @@ import re
 from typing import Any
 
 from care_ops_agent.guards.numeric_fidelity import check_narrative
-from care_ops_agent.llm import ask_model
+from care_ops_agent.llm import _adds_number_word, ask_model
 from care_ops_agent.public.walkthrough import CHART_LIMIT
 
 AGENT_SYSTEM = (
-    "Answer the question in a few plain sentences. "
-    "Use only names and numbers in the user message. "
+    "Answer the person's claim or question first. "
+    "Say whether the visible bars support it, partly support it, or do not support it, and cite the stats. "
+    "Then, in one or two sentences, say what this page cannot show and what to look at next. "
+    "Do not list every place. Do not repeat the question. "
+    "Use only names and numbers in the message. "
     "Do not invent a rate, a count, a year, or a place. "
     "If a bar is hidden, do not guess its name or its gap."
 )
+PARTIAL_FIGURE = "A figure that was not on the page was left out."
 PROMPT_TOKEN_CAP = 1800
 _CHARS_PER_TOKEN = 3.5
 _log = logging.getLogger(__name__)
@@ -357,13 +361,82 @@ def page_context(
     return context
 
 
+def _median(values: list[float]) -> float | None:
+    ordered = sorted(values)
+    count = len(ordered)
+    if count == 0:
+        return None
+    middle = count // 2
+    if count % 2:
+        return round(ordered[middle], 1)
+    return round((ordered[middle - 1] + ordered[middle]) / 2.0, 1)
+
+
+def _attach_stats(context: dict[str, Any]) -> None:
+    """Derived counts the model may cite. Computed only from bars already allowed on the page."""
+    chart = context.get("chart") or {}
+    bars = list(chart.get("bars") or [])
+    gaps = [float(bar["gap_pp"]) for bar in bars if bar.get("gap_pp") is not None]
+    national = context.get("national_percent")
+    n_bars = int(chart.get("n_bars") or 0)
+    n_entities = context.get("n_entities") or 0
+    stats: dict[str, Any] = {
+        "visible_bars": len(bars),
+        "gap_min": round(min(gaps), 1) if gaps else None,
+        "gap_max": round(max(gaps), 1) if gaps else None,
+        "gap_median": _median(gaps),
+        "within_points": 3,
+        "bars_above_national": sum(
+            1
+            for bar in bars
+            if national is not None
+            and bar.get("rate_percent") is not None
+            and float(bar["rate_percent"]) > float(national)
+        ),
+    }
+    if n_entities and n_bars:
+        stats["chart_share_percent"] = round(100.0 * float(n_bars) / float(n_entities), 1)
+    claims = []
+    for number in context.get("question_numbers") or []:
+        points = round(float(number), 1)
+        claims.append({
+            "points": points,
+            "bars_at_least": sum(1 for gap in gaps if gap + 1e-9 >= points),
+            "bars_within_3": sum(1 for gap in gaps if abs(gap - points) <= 3),
+        })
+    stats["claims"] = claims
+    context["stats"] = stats
+
+
+def _is_next_question(question: str) -> bool:
+    text = re.sub(r"[^a-z\s]", "", str(question or "").lower())
+    text = re.sub(r"\s+", " ", text).strip()
+    return text in {"what should we look at next", "what should we do next"} or "look at next" in text
+
+
+def _next_suggestion(context: dict[str, Any], *, revealed: bool) -> str:
+    chart = context.get("chart") or {}
+    stats = context.get("stats") or {}
+    low, high = stats.get("gap_min"), stats.get("gap_max")
+    span = f"The visible gaps run from {low} to {high} points." if low is not None else ""
+    furthest = context.get("furthest") or {}
+    if revealed and furthest.get("name"):
+        return (
+            f"Look next at {furthest['name']}. Its gap is {furthest['gap_pp']} points, "
+            f"the widest on the chart. {span} Then decide whether that gap is large enough to open work."
+        ).strip()
+    hidden = int(chart.get("hidden_bars") or 0)
+    hidden_note = " Press Show me to name the widest gap before choosing where to open work." if hidden else ""
+    return f"Look next at the wider bars on the chart. {span}{hidden_note}".strip()
+
+
 def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) -> str:
     """An answer from the figures when no hosted model is available."""
     asked = str(question or "").strip()
     chart = context["chart"]
+    if _is_next_question(asked):
+        return _next_suggestion(context, revealed=revealed)
     parts: list[str] = []
-    if asked and asked.lower() != "show me":
-        parts.append(f'You asked: "{asked}"')
     parts.append(
         f"The chart on the page has {chart['n_bars']} bars. "
         f"Its horizontal axis is {chart['x_axis']}. Each bar is one place. "
@@ -439,6 +512,9 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
     chart = context.get("chart") or {}
     bars = [bar for bar in chart.get("bars") or [] if bar.get("name")]
     asked = (question or "Show me the finding.").strip()
+    if context.get("question_numbers") is None:
+        context["question_numbers"] = [float(item) for item in re.findall(r"\d+(?:\.\d+)?", asked)]
+    _attach_stats(context)
 
     def render(kept: list[dict[str, Any]], asked_text: str) -> str:
         gaps = [bar["gap_pp"] for bar in kept if bar.get("gap_pp") is not None]
@@ -454,6 +530,20 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
         ]
         if gaps:
             lines.append(f"visible_gaps={min(gaps)} to {max(gaps)}")
+        stats = context.get("stats") or {}
+        if stats:
+            lines.append(
+                f"visible_bars={stats.get('visible_bars')} gap_min={stats.get('gap_min')} "
+                f"gap_max={stats.get('gap_max')} gap_median={stats.get('gap_median')}"
+            )
+            lines.append(
+                f"bars_above_national={stats.get('bars_above_national')} "
+                f"chart_share_percent={stats.get('chart_share_percent')} within_points={stats.get('within_points')}"
+            )
+            for claim in stats.get("claims") or []:
+                lines.append(
+                    f"quote_{claim['points']}: at_least={claim['bars_at_least']} within_3={claim['bars_within_3']}"
+                )
         furthest = context.get("furthest") or {}
         if furthest.get("name"):
             lines.append(
@@ -475,6 +565,31 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
     size = estimate_tokens(AGENT_SYSTEM + user)
     _log.info("week1 groq prompt estimate_tokens=%s", size)
     return AGENT_SYSTEM, user, size
+
+
+def _sentences(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
+
+
+def _kept_model_text(
+    text: str,
+    context: dict[str, Any],
+    facts: dict[str, Any],
+    prompt: str,
+    *,
+    revealed: bool,
+) -> tuple[str, bool]:
+    """Drop sentences that invent a number or name the hidden bar. Keep the rest."""
+    kept: list[str] = []
+    dropped = False
+    for sentence in _sentences(text):
+        invented = not check_narrative(sentence, context).ok or _adds_number_word(sentence, prompt)
+        hidden = not revealed and _leaks_finding(sentence, facts)
+        if invented or hidden:
+            dropped = True
+            continue
+        kept.append(sentence)
+    return " ".join(kept), dropped
 
 
 def _grounded(
@@ -522,22 +637,27 @@ def agent_turn(
         return _grounded(answer, context, reason=LONG_QUESTION_NOTE)
     asked = raw.strip()
     context["question_numbers"] = [float(item) for item in re.findall(r"\d+(?:\.\d+)?", asked)]
+    _attach_stats(context)
     answer = _fallback_answer(asked, context, revealed=revealed)
     _system, payload, _size = build_model_prompt(asked, context)
     model = ask_model(_system, payload, context)
     if model is None:
         return _grounded(answer, context, reason=NOT_CONFIGURED)
     text = _strip_internal(str(model.get("text") or ""))
-    if not text or (not revealed and _leaks_finding(text, facts)):
-        reason = str(model.get("fallback_reason") or "") or "The hosted model named a hidden place."
-        return _grounded(answer, context, reason=reason)
     if model.get("backend") != "groq":
         return _grounded(answer, context, reason=model.get("fallback_reason"))
+    kept, dropped = _kept_model_text(text, context, facts, payload, revealed=revealed)
+    if not kept:
+        reason = str(model.get("fallback_reason") or "") or "The hosted model changed a number."
+        if not revealed and text and _leaks_finding(text, facts):
+            reason = "The hosted model named a hidden place."
+        return _grounded(answer, context, reason=reason)
+    checked = check_narrative(kept, context)
     return {
-        "text": text,
+        "text": kept,
         "backend": "groq",
-        "fidelity": model.get("fidelity"),
-        "fallback_reason": None,
+        "fidelity": checked.to_dict(),
+        "fallback_reason": PARTIAL_FIGURE if dropped else None,
     }
 
 
@@ -546,6 +666,8 @@ def agent_caption(result: dict[str, Any]) -> str:
     reason = str(result.get("fallback_reason") or "")
     if result.get("backend") == "groq" and not reason:
         return "The hosted model wrote this. Numbers checked against the source data."
+    if reason == PARTIAL_FIGURE:
+        return "A figure that was not on the page was left out. The rest is the hosted model's answer."
     if reason == "The hosted model changed a number.":
         return "The hosted model changed a number, so this answer uses the figures on the page. Numbers checked against the source data."
     if reason.startswith("The hosted model was busy"):

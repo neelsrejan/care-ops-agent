@@ -155,8 +155,6 @@ def _init_state() -> None:
     st.session_state.setdefault("download_week", 0)
     st.session_state.setdefault("last_reply", {})
     st.session_state.setdefault("talk_nonce", 0)
-    st.session_state.setdefault("write_busy", "")
-    st.session_state.setdefault("write_running", "")
     st.session_state.setdefault("ledger_session", 0)
     st.session_state.setdefault("ledger_day", 0)
     if not str(st.session_state.visit_id).strip():

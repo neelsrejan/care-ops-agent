@@ -77,11 +77,9 @@ TABLEAU_PUBLIC_URL = ""
 
 ## What a visitor sees
 
-The public app is https://care-ops-agent.streamlit.app/. It opens as four weeks. Week 1 shows the public rates. Week 2 shows the widest gaps. Week 3 downloads an Excel file and can create one Asana task and one Salesforce task for the visit. Week 4 links Tableau Public and Resolve closes only that visit's records. **Free explore** still has the source, measure, state, and name filters. The comparator stays national when a filter shrinks the table. A draft that adds a number is rejected.
+The public app is https://care-ops-agent.streamlit.app/. It opens on a four-week story. Week 1 hides the finding until **Show me**, then a talk-back agent answers from the counts Python already computed. Weeks 2 to 4 are unchanged in this pass. The national rate stays the same when a filter shrinks the table. A draft that adds a number is rejected.
 
-**Free explore** is a toggle on every step and a button on the last step. It puts back the source and measure selectors, the state and name filters, the chart, the full table, the CSV download, and the source citation.
-
-The last step, and free explore, include **Required connections**. Until steps 5–7 are in the Streamlit secrets, that section is an error naming the variables. After they are set, it shows the Asana project link plus each task’s open or complete status, the Salesforce org and Account count, and the Tableau Public link. The page does not create Asana tasks. Turning on `LLM_BACKEND=ollama` is a local prose option.
+Week 1 does not offer a Free explore toggle. The owner sign-in stays on the page. `GROQ_API_KEY` in the Streamlit secrets turns on the hosted model for that reply. Without it, Week 1 uses the written summary and says so. Turning on `LLM_BACKEND=ollama` is a local prose option.
 
 ## What stays offline
 

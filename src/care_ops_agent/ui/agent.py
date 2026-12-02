@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from care_ops_agent.guards.numeric_fidelity import check_narrative
 from care_ops_agent.llm import narrate
 
 AGENT_SYSTEM = (
@@ -14,6 +15,8 @@ AGENT_SYSTEM = (
     "Do not add a rate, a count, a year, or a place. "
     "Say what you looked at, what to do next, and why."
 )
+MAX_QUESTION_CHARS = 500
+LONG_QUESTION_NOTE = "That question is too long to send. Try a shorter one."
 
 
 def example_prompts(week: int) -> list[str]:
@@ -66,7 +69,6 @@ def agent_facts(
     worst = next((row for row in (rows or []) if row.get("gap_pp") is not None), None)
     percent = summary.get("comparator")
     facts: dict[str, Any] = {
-        "week": int(week),
         "n_entities": int(summary.get("n_entities") or 0),
         "n_with_rate": int(summary.get("n_with_rate") or 0),
         "n_worse": int(summary.get("n_worse") or 0),
@@ -74,8 +76,9 @@ def agent_facts(
         "reporting_year": definition.get("year") or "",
         "source_label": str(definition.get("source_label") or "This file"),
         "noun": _noun(str(definition.get("source_label") or "")),
-        "open_tasks": int(open_tasks),
     }
+    if int(week) >= 3:
+        facts["open_tasks"] = int(open_tasks)
     if percent is not None:
         facts["national_percent"] = round(float(percent) * 100.0, 1)
     if worst is not None:
@@ -106,18 +109,25 @@ def agent_draft(week: int, facts: dict[str, Any]) -> str:
             f"The furthest behind is {facts['worst_name']} at {facts['worst_percent']} percent, "
             f"{facts['worst_gap_pp']} points worse."
         )
-    nxt = {
-        1: "Next, look at who is furthest behind.",
-        2: "Next, open the work for that place.",
-        3: (
-            f"{facts['open_tasks']} tasks from this visit are still open. "
+    week_number = int(week)
+    if week_number == 1:
+        nxt = "Next, look at who is furthest behind."
+    elif week_number == 2:
+        nxt = "Next, open the work for that place."
+    elif week_number == 3:
+        count = int(facts.get("open_tasks") or 0)
+        nxt = (
+            f"{count} tasks from this visit are still open. "
             "Next, close this visit when the work is filed."
-        ),
-        4: (
-            f"{facts['open_tasks']} tasks from this visit are still open. "
+        )
+    elif week_number == 4:
+        count = int(facts.get("open_tasks") or 0)
+        nxt = (
+            f"{count} tasks from this visit are still open. "
             "Resolve closes only those. The owner's list stays as it is."
-        ),
-    }.get(int(week), "Next, read the counts on this page again.")
+        )
+    else:
+        nxt = "Next, read the counts on this page again."
     sentences.append(nxt)
     return " ".join(sentences)
 
@@ -125,6 +135,14 @@ def agent_draft(week: int, facts: dict[str, Any]) -> str:
 def agent_turn(week: int, facts: dict[str, Any], question: str = "") -> dict[str, Any]:
     """The question is included with its digits removed, so it cannot smuggle a new number."""
     draft = agent_draft(week, facts)
+    if len(str(question or "")) > MAX_QUESTION_CHARS:
+        checked = check_narrative(draft, facts)
+        return {
+            "text": draft,
+            "backend": "deterministic",
+            "fidelity": checked.to_dict(),
+            "fallback_reason": LONG_QUESTION_NOTE,
+        }
     asked = re.sub(r"\d+(?:\.\d+)?", "a number", str(question or "")).strip()
     if asked and asked.lower() != "show me":
         draft = f"The person asked: {asked} Answer only from this summary. {draft}"
@@ -140,4 +158,6 @@ def agent_caption(result: dict[str, Any]) -> str:
         return "The hosted model changed a number, so this is the written summary. Numbers checked against the source data."
     if reason == "The hosted model did not answer.":
         return "The hosted model did not answer, so this is the written summary. Numbers checked against the source data."
+    if reason == LONG_QUESTION_NOTE:
+        return "That question is too long to send. Try a shorter one. This is the written summary. Numbers checked against the source data."
     return "This is the written summary. A hosted model was not used. Numbers checked against the source data."

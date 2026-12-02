@@ -9,6 +9,12 @@ def test_accepts_known_and_rejects_planted():
     assert not bad.ok and 9.9 in bad.unknown
 
 
+def test_integer_one_is_not_a_100_percent_rate():
+    facts = {"n_worse": 1, "n_with_rate": 2, "national_percent": 20.0}
+    assert check_narrative("1 of 2 is worse than 20.0 percent.", facts).ok
+    assert not check_narrative("The national rate is 100 percent.", facts).ok
+
+
 def test_narrate_rules_only(monkeypatch):
     monkeypatch.setenv("LLM_BACKEND", "deterministic")
     out = narrate("Gap 12.5%.", {"gap": 0.125})

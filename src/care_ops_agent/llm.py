@@ -8,10 +8,26 @@ and the rejection is recorded.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from care_ops_agent.config import Settings, load_settings
 from care_ops_agent.guards.numeric_fidelity import check_narrative
+
+_NUMBER_WORDS = frozenset({
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+    "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty",
+    "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million",
+})
+
+
+def _adds_number_word(reply: str, draft: str) -> bool:
+    """True when the reply spells a number the written draft did not already spell."""
+    def words(text: str) -> set[str]:
+        return {word for word in re.findall(r"[A-Za-z]+", text.lower()) if word in _NUMBER_WORDS}
+
+    return bool(words(reply) - words(draft))
 
 SYSTEM_PROMPT = (
     "You are a program-operations writer for a SIMULATED provider-network onboarding program. "
@@ -99,7 +115,7 @@ def narrate(
                 "fallback_reason": "The hosted model did not answer.",
             }
         checked = check_narrative(text, facts)
-        if not checked.ok:
+        if not checked.ok or _adds_number_word(text, draft):
             return {
                 "text": draft,
                 "backend": "deterministic",

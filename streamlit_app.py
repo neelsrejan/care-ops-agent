@@ -45,7 +45,6 @@ from care_ops_agent.ui.plain import (
     column_titles,
     group_large_counts,
     opened_task_message,
-    owner_setup_caption,
     safe_prose,
     tableau_unlinked_message,
     visitor_connections_note,
@@ -54,7 +53,7 @@ from care_ops_agent.ui.plain import (
     visitor_unavailable,
 )
 from care_ops_agent.ui.weeks import WEEKS
-from care_ops_agent.visits import Ledger, Tracked, Visit, VisitError, passcode_matches
+from care_ops_agent.visits import Ledger, Tracked, Visit, VisitError
 from care_ops_agent.public.walkthrough import (
     BANNER,
     CHART_LIMIT,
@@ -150,7 +149,6 @@ def _init_state() -> None:
     st.session_state.setdefault("banner_week", 0)
     st.session_state.setdefault("busy", False)
     st.session_state.setdefault("visit_id", "")
-    st.session_state.setdefault("owner", False)
     st.session_state.setdefault("opened", [])
     st.session_state.setdefault("action_notes", {})
     st.session_state.setdefault("finished", False)
@@ -648,7 +646,7 @@ def _render_step_body(step_id: str, view: dict | None, rows: list[dict]) -> None
 
 
 def _visit() -> Visit:
-    return Visit(str(st.session_state.visit_id), owner=bool(st.session_state.owner))
+    return Visit(str(st.session_state.visit_id), owner=False)
 
 
 def _day_ledger_file():
@@ -965,7 +963,15 @@ def _render_finish() -> None:
     st.link_button("Source repository", "https://github.com/neelsrejan/care-ops-agent")
 
 
-def _week1_reply(view: dict, question: str = "", *, revealed: bool = True) -> dict:
+def _week1_reply(
+    view: dict,
+    question: str = "",
+    *,
+    revealed: bool = True,
+    table_rows: list[dict] | None = None,
+    state: str = "",
+    search: str = "",
+) -> dict:
     open_tasks = sum(
         1
         for item in st.session_state.opened
@@ -978,11 +984,35 @@ def _week1_reply(view: dict, question: str = "", *, revealed: bool = True) -> di
         view.get("definition"),
         open_tasks=open_tasks,
     )
-    return agent_turn(1, facts, question, revealed=revealed)
+    return agent_turn(
+        1,
+        facts,
+        question,
+        revealed=revealed,
+        rows=view.get("rows"),
+        table_rows=table_rows,
+        state=state,
+        search=search,
+    )
 
 
-def _remember_week1(view: dict, question: str, *, shown: bool) -> None:
-    result = _week1_reply(view, question, revealed=shown)
+def _remember_week1(
+    view: dict,
+    question: str,
+    *,
+    shown: bool,
+    table_rows: list[dict] | None = None,
+    state: str = "",
+    search: str = "",
+) -> None:
+    result = _week1_reply(
+        view,
+        question,
+        revealed=shown,
+        table_rows=table_rows,
+        state=state,
+        search=search,
+    )
     st.session_state.last_reply = {
         "week": 1,
         "user_text": question,
@@ -991,31 +1021,60 @@ def _remember_week1(view: dict, question: str, *, shown: bool) -> None:
     }
 
 
-def _take_week1_message(view: dict, question: str, *, shown: bool) -> None:
+def _take_week1_message(
+    view: dict,
+    question: str,
+    *,
+    shown: bool,
+    table_rows: list[dict] | None = None,
+    state: str = "",
+    search: str = "",
+) -> None:
     text = str(question or "").strip()
     if not text:
         return
     reveal = shown or insight_matches(text, view.get("rows"))
     if reveal and not shown:
         st.session_state.shown_week = max(int(st.session_state.shown_week), 1)
-    _remember_week1(view, text, shown=reveal)
+    _remember_week1(view, text, shown=reveal, table_rows=table_rows, state=state, search=search)
 
 
-def _render_week1_talk(view: dict, *, shown: bool) -> None:
+def _render_week1_talk(
+    view: dict,
+    *,
+    shown: bool,
+    table_rows: list[dict] | None = None,
+    state: str = "",
+    search: str = "",
+) -> None:
     st.subheader("Talk to the agent")
-    st.caption("Type a question, or type what you think is going on. The reply uses this week's counts.")
+    st.caption("Type a question, or type what you think is going on. The reply uses the chart and the table.")
     nonce = int(st.session_state.talk_nonce)
     with st.form("talk-form", clear_on_submit=True):
         message = st.text_input("Your question or insight", key=f"talk-{nonce}")
         submitted = st.form_submit_button("Tell the agent", type="primary")
     if submitted and str(message or "").strip():
-        _take_week1_message(view, str(message), shown=shown)
+        _take_week1_message(
+            view,
+            str(message),
+            shown=shown,
+            table_rows=table_rows,
+            state=state,
+            search=search,
+        )
         st.session_state.talk_nonce = nonce + 1
         st.rerun()
     st.caption("Or try one of these.")
     for index, prompt in enumerate(example_prompts(1)):
         if st.button(prompt, key=f"ex-1-{index}"):
-            _take_week1_message(view, prompt, shown=shown)
+            _take_week1_message(
+                view,
+                prompt,
+                shown=shown,
+                table_rows=table_rows,
+                state=state,
+                search=search,
+            )
             st.rerun()
     last = st.session_state.last_reply or {}
     same_state = "shown" in last and bool(last.get("shown")) == bool(shown)
@@ -1031,16 +1090,6 @@ def _render_gloss(spec) -> None:
     st.markdown("**What these words mean**")
     for term, meaning in spec.gloss:
         st.write(f"**{term}.** {meaning}")
-
-
-def _render_owner() -> None:
-    st.markdown("**Owner sign-in**")
-    st.caption(owner_setup_caption())
-    typed = st.text_input("Owner passcode", type="password", key="owner_passcode")
-    if st.button("Mark this visit as the owner", key="owner-mark"):
-        st.session_state.owner = passcode_matches(typed, os.environ.get("ASANA_OWNER_PASSCODE", ""))
-        _say("This visit is marked as the owner." if st.session_state.owner else "That passcode did not match.")
-        st.rerun()
 
 
 def _render_week_one() -> None:
@@ -1069,12 +1118,12 @@ def _render_week_one() -> None:
         state, search = _slice_controls(rows)
         shown_rows = filter_rows(rows, state=state, search=search)
         _render_table(shown_rows, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
-        _render_week1_talk(view, shown=shown)
+        _render_week1_talk(view, shown=shown, table_rows=shown_rows, state=state, search=search)
     if st.button(spec.show_label, type="primary", key="show-1", disabled=shown):
         if view is None:
             return
         with st.spinner("The agent is reading this week's counts."):
-            result = _week1_reply(view, revealed=True)
+            result = _week1_reply(view, revealed=True, table_rows=shown_rows, state=state, search=search)
         st.session_state.last_reply = {
             "week": 1,
             "user_text": "Show me",
@@ -1099,7 +1148,6 @@ def _render_weeks() -> None:
     st.session_state.week = week
     if week == 1:
         _render_week_one()
-        _render_owner()
         return
     if int(st.session_state.banner_week) not in (0, week):
         _clear_banner()
@@ -1131,7 +1179,6 @@ def _render_weeks() -> None:
         _clear_banner()
         st.session_state.week = week + 1
         st.rerun()
-    _render_owner()
 
 
 def main() -> None:

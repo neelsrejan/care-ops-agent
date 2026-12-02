@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
 from care_ops_agent.guards.numeric_fidelity import check_narrative
-from care_ops_agent.llm import narrate
+from care_ops_agent.llm import ask_model
+from care_ops_agent.public.walkthrough import CHART_LIMIT
 
 AGENT_SYSTEM = (
-    "You are the care-gap agent talking to a hiring manager. "
-    "Rewrite the draft in a few plain sentences. "
-    "Use ONLY numbers and names that already appear in the draft. "
-    "Do not add a rate, a count, a year, or a place. "
-    "Say what you looked at, what to do next, and why."
+    "You are the care-gap agent talking with a person who is looking at a chart and a table. "
+    "Answer their question in a few plain sentences. "
+    "Use only names and numbers that appear in the context. "
+    "Do not invent a rate, a count, a year, or a place. "
+    "If the context says a place is hidden, do not guess its name or its gap. "
+    "Respond to what they asked. Do not recite every figure."
 )
+NOT_CONFIGURED = "A hosted model is not configured."
 MAX_QUESTION_CHARS = 500
 LONG_QUESTION_NOTE = "That question is too long to send. Try a shorter one."
 _INTERNAL_LINE = re.compile(r"answer only from this summary\.?", re.IGNORECASE)
@@ -110,16 +114,24 @@ def public_facts(facts: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in facts.items() if key in _VISIBLE_KEYS}
 
 
-def _number_token(value: float) -> str:
-    token = f"{round(float(value), 1):.1f}"
-    if token.endswith(".0"):
-        return token[:-2]
-    return token
+def _number_hits(text: str, value: float):
+    target = round(float(value), 1)
+    for match in re.finditer(r"(?<![\d.])(\d+(?:\.\d+)?)(?!\d)", text):
+        if abs(round(float(match.group(1)), 1) - target) <= 0.05:
+            yield match
 
 
 def _has_number(text: str, value: float) -> bool:
-    token = re.escape(_number_token(value))
-    return re.search(rf"(?<![\d.]){token}(?!\d)", text) is not None
+    return next(_number_hits(text, value), None) is not None
+
+
+def _states_gap(text: str, value: float) -> bool:
+    """True when the gap's digits are used as a gap, not as the national rate."""
+    for match in _number_hits(text, value):
+        window = text[max(0, match.start() - 16): match.end() + 20]
+        if re.search(r"\b(gap|points|worse)\b", window):
+            return True
+    return False
 
 
 def _name_tokens(name: str) -> list[str]:
@@ -153,10 +165,10 @@ def insight_matches(message: str, rows: list[dict[str, Any]] | None) -> bool:
         return True
     blocked = _prompt_words()
     tokens = [part for part in _name_tokens(name) if part not in blocked]
-    if any(re.search(rf"\b{re.escape(part)}\b", text) for part in tokens):
+    if tokens and all(re.search(rf"\b{re.escape(part)}\b", text) for part in tokens):
         return True
     gap = worst.get("gap_pp")
-    if gap is None or not re.search(r"\b(gap|worse|behind|points)\b", text):
+    if gap is None or not re.search(r"\b(gap|points)\b", text):
         return False
     return _has_number(text, float(gap))
 
@@ -166,18 +178,23 @@ def _strip_internal(text: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
+def _flat(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", text.lower())
+
+
 def _leaks_finding(text: str, facts: dict[str, Any]) -> bool:
-    lowered = text.lower()
-    if "furthest behind" in lowered or "points worse" in lowered:
+    lowered = re.sub(r"\s+", " ", text.lower().replace("-", " "))
+    if "furthest behind" in lowered:
         return True
     name = re.sub(r"\s+", " ", str(facts.get("worst_name") or "").strip().lower())
-    tokens = _name_tokens(name)
-    if name and name in lowered:
+    flat_name = _flat(name)
+    if name and (name in lowered or (flat_name and flat_name in _flat(text))):
         return True
-    if any(re.search(rf"\b{re.escape(part)}\b", lowered) for part in tokens):
+    tokens = _name_tokens(name)
+    if tokens and all(re.search(rf"\b{re.escape(part)}\b", lowered) for part in tokens):
         return True
     gap = facts.get("worst_gap_pp")
-    return gap is not None and _has_number(lowered, float(gap))
+    return gap is not None and _states_gap(lowered, float(gap))
 
 
 def agent_draft(week: int, facts: dict[str, Any], *, revealed: bool = True) -> str:
@@ -227,50 +244,219 @@ def agent_draft(week: int, facts: dict[str, Any], *, revealed: bool = True) -> s
     return " ".join(sentences)
 
 
+def _bar(row: dict[str, Any]) -> dict[str, Any]:
+    rate = row.get("rate")
+    gap = row.get("gap_pp")
+    return {
+        "name": str(row.get("entity_name") or ""),
+        "state": str(row.get("state") or ""),
+        "rate_percent": None if rate is None else round(float(rate) * 100.0, 1),
+        "gap_pp": None if gap is None else round(float(gap), 1),
+    }
+
+
+def _is_worst(bar: dict[str, Any], facts: dict[str, Any]) -> bool:
+    """The named center, and every bar that shares its gap, stay hidden before Show me."""
+    name = str(facts.get("worst_name") or "").strip().lower()
+    if name and bar["name"].strip().lower() == name:
+        return True
+    gap = facts.get("worst_gap_pp")
+    if gap is None or bar.get("gap_pp") is None:
+        return False
+    return abs(float(bar["gap_pp"]) - float(gap)) <= 0.05
+
+
+def _visible_search(search: str, facts: dict[str, Any], *, revealed: bool) -> str:
+    text = str(search or "").strip()
+    if revealed or not text:
+        return text
+    name = str(facts.get("worst_name") or "").strip().lower()
+    needle = text.lower()
+    if name and (name in needle or (len(needle) >= 4 and needle in name)):
+        return ""
+    return text
+
+
+def page_context(
+    facts: dict[str, Any],
+    rows: list[dict[str, Any]] | None,
+    *,
+    revealed: bool,
+    table_rows: list[dict[str, Any]] | None = None,
+    state: str = "",
+    search: str = "",
+) -> dict[str, Any]:
+    """Grounded figures for one reply. Before Show me, the widest bar is left out."""
+    ranked = sorted(
+        (row for row in (rows or []) if row.get("gap_pp") is not None),
+        key=lambda row: -float(row["gap_pp"]),
+    )[:CHART_LIMIT]
+    chart_bars = []
+    hidden = 0
+    for row in ranked:
+        bar = _bar(row)
+        if not revealed and _is_worst(bar, facts):
+            hidden += 1
+            continue
+        chart_bars.append(bar)
+    table = []
+    for row in table_rows if table_rows is not None else ranked:
+        bar = _bar(row)
+        if bar["gap_pp"] is None and not bar["name"]:
+            continue
+        if not revealed and _is_worst(bar, facts):
+            continue
+        table.append(bar)
+    base = facts if revealed else public_facts(facts)
+    context: dict[str, Any] = {
+        "source_label": base.get("source_label"),
+        "reporting_year": base.get("reporting_year"),
+        "noun": base.get("noun"),
+        "n_entities": base.get("n_entities"),
+        "n_with_rate": base.get("n_with_rate"),
+        "national_percent": base.get("national_percent"),
+        "filters": {"state_code": state, "name_contains": _visible_search(search, facts, revealed=revealed)},
+        "chart": {
+            "n_bars": len(ranked),
+            "x_axis": "Points worse than the national rate",
+            "y_axis": "Each place",
+            "bars": chart_bars,
+            "hidden_bars": hidden,
+        },
+        "table": table,
+    }
+    if revealed:
+        context["n_worse"] = facts.get("n_worse")
+        context["threshold_pp"] = facts.get("threshold_pp")
+        if facts.get("worst_name"):
+            context["furthest"] = {
+                "name": facts.get("worst_name"),
+                "rate_percent": facts.get("worst_percent"),
+                "gap_pp": facts.get("worst_gap_pp"),
+            }
+    return context
+
+
+def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) -> str:
+    """An answer from the figures when no hosted model is available."""
+    asked = str(question or "").strip()
+    chart = context["chart"]
+    parts: list[str] = []
+    if asked and asked.lower() != "show me":
+        parts.append(f"You asked: {asked}.")
+    parts.append(
+        f"The chart on the page has {chart['n_bars']} bars. "
+        f"Its horizontal axis is {chart['x_axis']}. Each bar is one place. "
+        "Look at the chart and table above."
+    )
+    if context.get("national_percent") is not None:
+        parts.append(f"The national rate is {context['national_percent']} percent.")
+    parts.append(
+        f"{context['n_with_rate']} of {context['n_entities']} {context['noun']} have a rate."
+    )
+    bars = chart["bars"]
+    if bars:
+        listed = "; ".join(f"{bar['name']} ({bar['gap_pp']} points)" for bar in bars[:5])
+        gaps = [bar["gap_pp"] for bar in bars if bar.get("gap_pp") is not None]
+        parts.append(f"Bars I can use: {listed}.")
+        if gaps:
+            parts.append(f"Those gaps run from {min(gaps)} to {max(gaps)} points.")
+    hidden = int(chart["hidden_bars"] or 0)
+    if not revealed and hidden == 1:
+        parts.append("One place is still hidden. Press Show me, or name that place, to see the widest gap.")
+    elif not revealed and hidden > 1:
+        parts.append(
+            f"{hidden} places are still hidden. Press Show me, or name one of them, to see the widest gap."
+        )
+    furthest = context.get("furthest") or {}
+    if revealed and furthest.get("name"):
+        parts.append(
+            f"The furthest behind is {furthest['name']} at {furthest['rate_percent']} percent, "
+            f"{furthest['gap_pp']} points worse."
+        )
+    return " ".join(parts)
+
+
+def _grounded(
+    text: str,
+    context: dict[str, Any],
+    *,
+    reason: str | None,
+    backend: str = "deterministic",
+) -> dict[str, Any]:
+    checked = check_narrative(text, context)
+    if not checked.ok:
+        raise ValueError(f"answer produced numbers not in the page context: {checked.unknown}")
+    return {
+        "text": _strip_internal(text),
+        "backend": backend,
+        "fidelity": checked.to_dict(),
+        "fallback_reason": reason,
+    }
+
+
 def agent_turn(
     week: int,
     facts: dict[str, Any],
     question: str = "",
     *,
     revealed: bool = True,
+    rows: list[dict[str, Any]] | None = None,
+    table_rows: list[dict[str, Any]] | None = None,
+    state: str = "",
+    search: str = "",
 ) -> dict[str, Any]:
-    """The question is included with its digits removed, so it cannot smuggle a new number."""
-    public = facts if revealed else public_facts(facts)
-    draft = agent_draft(week, public, revealed=revealed)
-    if len(str(question or "")) > MAX_QUESTION_CHARS:
-        checked = check_narrative(draft, public)
-        return {
-            "text": _strip_internal(draft),
-            "backend": "deterministic",
-            "fidelity": checked.to_dict(),
-            "fallback_reason": LONG_QUESTION_NOTE,
-        }
-    asked = re.sub(r"\d+(?:\.\d+)?", "a number", str(question or "")).strip()
-    if asked and asked.lower() != "show me":
-        draft = f"The person asked: {asked} {draft}"
-    result = narrate(draft, public, system_prompt=AGENT_SYSTEM)
-    text = _strip_internal(str(result.get("text") or "")) or _strip_internal(draft)
-    if not revealed and _leaks_finding(text, facts):
-        checked = check_narrative(draft, public)
-        return {
-            "text": _strip_internal(draft),
-            "backend": "deterministic",
-            "fidelity": checked.to_dict(),
-            "fallback_reason": "The hosted model changed a number.",
-        }
-    result["text"] = text
-    return result
+    """The model answers the question from the page. Python only supplies figures and checks them."""
+    del week
+    context = page_context(
+        facts,
+        rows,
+        revealed=revealed,
+        table_rows=table_rows,
+        state=state,
+        search=search,
+    )
+    raw = str(question or "")
+    if len(raw) > MAX_QUESTION_CHARS:
+        answer = _fallback_answer("", context, revealed=revealed)
+        return _grounded(answer, context, reason=LONG_QUESTION_NOTE)
+    asked = raw.strip()
+    safe_asked = re.sub(r"\d+(?:\.\d+)?", "a number", asked).strip()
+    answer = _fallback_answer(safe_asked, context, revealed=revealed)
+    payload = (
+        "Look at the chart and table above.\nQuestion: "
+        + (asked or "Show me the finding.")
+        + "\n\nContext:\n"
+        + json.dumps(context)
+    )
+    model = ask_model(AGENT_SYSTEM, payload, context)
+    if model is None:
+        return _grounded(answer, context, reason=NOT_CONFIGURED)
+    text = _strip_internal(str(model.get("text") or ""))
+    if not text or (not revealed and _leaks_finding(text, facts)):
+        reason = str(model.get("fallback_reason") or "") or "The hosted model named a hidden place."
+        return _grounded(answer, context, reason=reason)
+    if model.get("backend") != "groq":
+        return _grounded(answer, context, reason=model.get("fallback_reason"))
+    return {
+        "text": text,
+        "backend": "groq",
+        "fidelity": model.get("fidelity"),
+        "fallback_reason": None,
+    }
 
 
 def agent_caption(result: dict[str, Any]) -> str:
-    """Honest line for the panel. It never names a secret."""
+    """Honest line under the reply. It never names a secret."""
     reason = str(result.get("fallback_reason") or "")
     if result.get("backend") == "groq" and not reason:
         return "The hosted model wrote this. Numbers checked against the source data."
     if reason == "The hosted model changed a number.":
-        return "The hosted model changed a number, so this is the written summary. Numbers checked against the source data."
+        return "The hosted model changed a number, so this answer uses the figures on the page. Numbers checked against the source data."
     if reason == "The hosted model did not answer.":
-        return "The hosted model did not answer, so this is the written summary. Numbers checked against the source data."
+        return "The hosted model did not answer, so this answer uses the figures on the page. Numbers checked against the source data."
+    if reason == "The hosted model named a hidden place.":
+        return "The hosted model named a hidden place, so this answer uses the figures on the page. Numbers checked against the source data."
     if reason == LONG_QUESTION_NOTE:
-        return "That question is too long to send. Try a shorter one. This is the written summary. Numbers checked against the source data."
-    return "This is the written summary. A hosted model was not used. Numbers checked against the source data."
+        return "That question is too long to send. This answer uses the figures on the page. Numbers checked against the source data."
+    return "A hosted model is not configured. This answer uses the figures on the page. Numbers checked against the source data."

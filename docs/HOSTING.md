@@ -79,7 +79,7 @@ TABLEAU_PUBLIC_URL = ""
 
 The public app is https://care-ops-agent.streamlit.app/. It opens on a four-week story. Week 1 hides the finding until **Show me**, then a talk-back agent answers from the counts Python already computed. Weeks 2 to 4 are unchanged in this pass. The national rate stays the same when a filter shrinks the table. A draft that adds a number is rejected.
 
-Week 1 does not offer a Free explore toggle. The owner sign-in stays on the page. `GROQ_API_KEY` in the Streamlit secrets turns on the hosted model for that reply. Without it, Week 1 uses the written summary and says so. Turning on `LLM_BACKEND=ollama` is a local prose option.
+Week 1 does not offer a Free explore toggle or an owner sign-in. Leave `LLM_BACKEND` unset. `GROQ_API_KEY` in the Streamlit secrets turns on the hosted model, which answers the person's question from the chart and the table. Without that key, Week 1 still answers from those figures and says a hosted model is not configured. Turning on `LLM_BACKEND=ollama` is a local prose option and is not the hosted path.
 
 ## What stays offline
 

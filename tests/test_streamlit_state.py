@@ -305,7 +305,21 @@ def test_typed_insight_reveals_only_on_a_match():
     assert "Cedar Clinic" not in wrong
     assert "Answer only from this summary" not in wrong
     assert "Look at the chart and table above" in wrong
+    assert "You said." in wrong
     assert "Talk to the agent" in wrong
+    app.session_state["last_reply"] = {
+        "week": 1,
+        "user_text": "What should we look at next?",
+        "shown": False,
+        "text": "Look next at the wider bars.",
+        "backend": "groq",
+        "fallback_reason": None,
+        "fidelity": {"ok": True},
+    }
+    app = app.run()
+    model_view = _visible(app)
+    assert "Look next at the wider bars." in model_view
+    assert "You said." not in model_view
 
     app = _ask(app, "   ")
     assert app.session_state["shown_week"] == 0

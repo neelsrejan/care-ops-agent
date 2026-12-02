@@ -22,8 +22,10 @@ MEASURE_TARGETS = {
 }
 
 
-_LLM_BACKENDS = {"deterministic", "ollama"}
+_LLM_BACKENDS = {"deterministic", "ollama", "groq"}
 DEFAULT_LLM_MODEL = "qwen2.5:7b"
+DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
+GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
 def find_repo_root() -> Path:
@@ -43,6 +45,8 @@ class Settings:
     llm_backend: str
     llm_model: str
     ollama_host: str
+    groq_api_key: str
+    groq_model: str
     repo_root: Path
     out_dir: Path
 
@@ -55,6 +59,8 @@ class Settings:
             "llm_backend": self.llm_backend,
             "llm_model": self.llm_model,
             "ollama_host": self.ollama_host,
+            "groq_model": self.groq_model,
+            "groq_configured": bool(self.groq_api_key),
             "repo_root": str(self.repo_root),
             "out_dir": str(self.out_dir),
         }
@@ -70,10 +76,15 @@ def load_settings() -> Settings:
     if backend not in _LLM_BACKENDS:
         backend = "deterministic"
     root = find_repo_root()
+    groq_key = _env("GROQ_API_KEY")
+    if not os.environ.get("LLM_BACKEND", "").strip() and groq_key:
+        backend = "groq"
     return Settings(
         llm_backend=backend,
         llm_model=_env("LLM_MODEL", DEFAULT_LLM_MODEL),
         ollama_host=_env("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/"),
+        groq_api_key=groq_key,
+        groq_model=_env("GROQ_MODEL", DEFAULT_GROQ_MODEL),
         repo_root=root,
         out_dir=Path(_env("CARE_OPS_OUT", str(root / "out"))),
     )

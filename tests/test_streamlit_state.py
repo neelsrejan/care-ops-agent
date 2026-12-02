@@ -122,13 +122,8 @@ def _box(app, label: str):
     return next(item for item in app.selectbox if item.label == label)
 
 
-def _toggle(app, value: bool):
-    next(item for item in app.toggle if item.label == "Free explore").set_value(value)
-    return _run(app)
-
-
 def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
-    """Walk all four weeks. A state chosen on week 1 survives the next two weeks and Free explore."""
+    """Walk all four weeks. A state chosen on week 1 is still there after coming back."""
     from streamlit.testing.v1 import AppTest
 
     dsn = _dsn()
@@ -144,8 +139,15 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     _load_fixture(dsn)
 
     app = _run(AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=90))
-    assert "Week 1 of 4" in _visible(app)
+    before = _visible(app)
+    assert "Week 1 of 4" in before
+    assert "Talk to the agent" not in before
+    assert "have a rate" not in before
     app = _click(app, "Show me the gaps")
+    after = _visible(app)
+    assert "Talk to the agent" in after
+    assert "have a rate" in after
+    assert "hosted model was not used" in after
     _box(app, "State").select("TX")
     app = _run(app)
     next(item for item in app.text_input if item.label == "Name contains").set_value("Cedar")
@@ -165,12 +167,7 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     assert app.session_state["slice_state"] == "TX"
     assert app.session_state["slice_search"] == "Cedar"
 
-    app = _toggle(app, True)
-    assert _box(app, "State").value == "TX"
-    assert next(item for item in app.text_input if item.label == "Name contains").value == "Cedar"
-    app = _toggle(app, False)
-    assert app.session_state["slice_state"] == "TX"
-    assert "Week 3 of 4" in _visible(app)
+    assert not any(getattr(item, "label", "") == "Free explore" for item in getattr(app, "toggle", []))
 
     app = _click(app, "Show me the work products")
     app = _click(app, "Add an Asana task")

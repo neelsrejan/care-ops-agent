@@ -27,7 +27,7 @@ python -m care_ops_agent.public.status
 streamlit run streamlit_app.py
 ```
 
-The public app is https://care-ops-agent.streamlit.app/. It opens on a four-week story. Each week has a short intro, one **Show me** button, and one **Next** button. **Free explore** returns the source, measure, state, and name filters.
+The public app is https://care-ops-agent.streamlit.app/. It opens on a four-week story. Week 1 hides the finding until **Show me**, then a talk-back agent answers from the counts Python already computed. Weeks 2 to 4 are unchanged in this pass.
 
 1. **Week 1, Find the gaps.** Public HRSA, CMS, and CDC rates. Python computes the comparator and the gaps.
 2. **Week 2, Decide where to look.** The widest gaps and a PDSA line. The sentence uses only those computed numbers.
@@ -40,6 +40,7 @@ The public app is https://care-ops-agent.streamlit.app/. It opens on a four-week
 | Asana | One task per visit, closed by Resolve or the Sunday cleanup | `pm/asana.py`, `act.py`, `visits.py` | `ASANA_BACKEND`, `ASANA_ACCESS_TOKEN`, `ASANA_WORKSPACE_GID`, `ASANA_SEED_GIDS`, `ASANA_OWNER_PASSCODE` |
 | Salesforce | One Task per visit when the Developer Edition org is set | `crm/client.py`, `act.py` | `SALESFORCE_BACKEND`, `SF_LOGIN_URL`, `SF_CLIENT_ID`, `SF_CLIENT_SECRET`, `SF_USERNAME`, `SF_PASSWORD`, `SF_SECURITY_TOKEN`, `SF_SEED_IDS` |
 | Tableau Public | Link to the published chart | `streamlit_app.py` | `TABLEAU_PUBLIC_URL` |
+| Groq | Rewrites the Week 1 agent reply. Python still computes every number | `llm.py`, `ui/agent.py` | `GROQ_API_KEY`, optional `GROQ_MODEL` |
 | Excel | Workbook of the rows on screen | `export/sheet.py` | none |
 | FHIR R4 | Offline and CI only. The hosted page does not upload bundles | `fhir/hapi.py` | none |
 
@@ -84,6 +85,7 @@ These are part of the hosted portfolio. They are pending the owner's credentials
 | Salesforce | Developer Edition | `SALESFORCE_BACKEND=live` plus the `SF_*` variables in `.env.example` |
 | Tableau Public | Tableau Public account and Desktop | Publish the workbook, then `TABLEAU_PUBLIC_URL` (`https://public.tableau.com/...`) |
 | Ollama | Local only | A local model. The default backend is `deterministic` and does not call one |
+| Groq | Free hosted model | `GROQ_API_KEY` in Streamlit secrets. Optional `GROQ_MODEL` (default `qwen/qwen3.8-27b`). No key means the written summary, said so on the page |
 
 Tokens are read from the environment. None are stored in the repo. See [.env.example](.env.example) and [docs/HOSTING.md](docs/HOSTING.md).
 

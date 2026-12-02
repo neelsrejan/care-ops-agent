@@ -22,6 +22,8 @@ SECRET_NAMES = (
     "SF_SECURITY_TOKEN",
     "SF_SEED_IDS",
     "TABLEAU_PUBLIC_URL",
+    "GROQ_API_KEY",
+    "GROQ_MODEL",
 )
 
 

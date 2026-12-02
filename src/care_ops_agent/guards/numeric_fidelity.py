@@ -32,7 +32,7 @@ def _walk_numbers(obj: Any, found: set[float]) -> None:
         found.add(value)
         found.add(round(value, 2))
         found.add(round(value, 4))
-        if 0.0 < abs(value) <= 1.0:
+        if 0.0 < abs(value) < 1.0:
             found.add(round(value * 100.0, 2))
             found.add(round(value * 100.0, 1))
         return

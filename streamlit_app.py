@@ -1080,8 +1080,8 @@ def _render_week1_talk(
     same_state = "shown" in last and bool(last.get("shown")) == bool(shown)
     if int(last.get("week") or 0) == 1 and last.get("text") and same_state:
         said = str(last.get("user_text") or "")
-        if said and said != "Show me" and last.get("backend") != "groq":
-            st.markdown("**You said.** " + said)
+        if said and said != "Show me":
+            st.markdown("**You asked.** " + said)
         st.markdown(str(last["text"]))
         st.caption(agent_caption(last))
 

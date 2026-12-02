@@ -7,6 +7,9 @@ from care_ops_agent.ui.agent import (
     agent_facts,
     agent_turn,
     insight_matches,
+    PROMPT_TOKEN_CAP,
+    build_model_prompt,
+    estimate_tokens,
     page_context,
     public_facts,
 )
@@ -299,8 +302,7 @@ def test_pre_show_hides_a_tied_gap_a_filter_name_and_keeps_a_visible_bar(monkeyp
     assert kept["backend"] == "groq"
     assert "Cedar Park Health" in kept["text"]
     assert "Cedar Ridge" not in seen["user"]
-    assert "name_contains" in seen["user"]
-    assert '"name_contains": ""' in seen["user"] or '"name_contains":""' in seen["user"]
+    assert "name_contains" not in seen["user"]
     asked = agent_turn(
         1,
         shared_facts,
@@ -308,7 +310,7 @@ def test_pre_show_hides_a_tied_gap_a_filter_name_and_keeps_a_visible_bar(monkeyp
         revealed=False,
         rows=shared,
     )
-    assert "Question: Which place has a 11.0 point gap?" in seen["user"]
+    assert "Q: Which place has a 11.0 point gap?" in seen["user"]
     assert asked["backend"] == "groq"
 
 
@@ -391,6 +393,85 @@ def test_fallback_quotes_the_question_and_places_the_claim():
     assert "BRISTOL" not in reply["text"]
     assert "60.0" not in reply["text"]
     assert reply["fidelity"]["ok"]
+
+
+def _official_fifteen():
+    rows = []
+    for index in range(14):
+        rows.append({
+            "entity_name": f"Health Center {index}",
+            "state": "TX",
+            "gap_pp": 24.6 + index,
+            "rate": 0.45,
+            "numerator": 40 + index,
+            "denominator": 100,
+            "entity_id": f"ID{index}",
+        })
+    rows.append({
+        "entity_name": "BRISTOL BAY BOROUGH",
+        "state": "AK",
+        "gap_pp": 49.8,
+        "rate": 0.759,
+        "numerator": 759,
+        "denominator": 1000,
+        "entity_id": "BB",
+    })
+    return rows
+
+
+def test_the_fifteen_bar_prompt_stays_under_the_token_cap():
+    rows = _official_fifteen()
+    extra = [
+        {"entity_name": f"Table Row {i}", "gap_pp": 1.0, "rate": 0.2, "numerator": i, "denominator": 100}
+        for i in range(400)
+    ]
+    facts = agent_facts(
+        1,
+        {"n_entities": 958, "n_with_rate": 900, "n_worse": 40, "threshold_pp": 5, "comparator": 0.261},
+        sorted(rows, key=lambda row: -row["gap_pp"]),
+        {"source_label": "HRSA UDS health centers", "year": 2024},
+        open_tasks=0,
+    )
+    context = page_context(facts, rows, revealed=True, table_rows=rows + extra)
+    _system, user, size = build_model_prompt(
+        "about 15 places are off by approximately 25 points from the national average.",
+        context,
+    )
+    assert size <= PROMPT_TOKEN_CAP
+    assert size == estimate_tokens(_system + user)
+    assert "BRISTOL BAY BOROUGH" in user
+    assert "Health Center 0" in user
+    assert "numerator" not in user
+    assert "Table Row" not in user
+    assert "49.8" in user
+    hidden = page_context(facts, rows, revealed=False, table_rows=rows + extra, search="BRISTOL BAY BOROUGH")
+    _system, user, size = build_model_prompt("What should we look at next?", hidden)
+    assert size <= PROMPT_TOKEN_CAP
+    assert "BRISTOL BAY BOROUGH" not in user
+    assert "49.8" not in user
+    assert "Health Center 13" in user
+    print(f"revealed_prompt_tokens={size}")
+
+
+def test_a_rate_limit_is_busy_and_is_not_retried(monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    calls = {"n": 0}
+
+    def post(url, headers=None, json=None, timeout=None):
+        calls["n"] += 1
+        request = httpx.Request("POST", url)
+        response = httpx.Response(413, request=request)
+        raise httpx.HTTPStatusError("413", request=request, response=response)
+
+    monkeypatch.setattr("httpx.post", post)
+    result = agent_turn(1, _facts(), "What should we look at next?")
+    assert calls["n"] == 1
+    assert result["fallback_reason"] == "The hosted model was busy (rate limit)."
+    assert agent_caption(result) == "The hosted model was busy (rate limit); this answer uses the page figures."
+    assert "test-key-value" not in str(result)
 
 
 def test_a_name_or_the_gap_matches_the_insight():

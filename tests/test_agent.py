@@ -91,6 +91,14 @@ def test_spelled_number_falls_back(monkeypatch):
     assert result["fallback_reason"] == "The hosted model changed a number."
     assert "ninety" not in result["text"]
 
+    def dozen(api_key, model, system, user):
+        return "A dozen places are off."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", dozen)
+    rejected = narrate("The national rate is 20.0 percent.", {"national_percent": 20.0})
+    assert rejected["backend"] == "deterministic"
+    assert "dozen" not in rejected["text"]
+
 
 def test_pre_show_reply_keeps_the_finding_out(monkeypatch):
     monkeypatch.setenv("LLM_BACKEND", "groq")

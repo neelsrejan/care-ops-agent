@@ -184,6 +184,11 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     assert app.session_state["slice_search"] == "Cedar"
 
     app = _click(app, "Next: Diagnose")
+    week2 = _visible(app)
+    assert "Week 2 of 4" in week2
+    assert "Talk to the agent" in week2
+    assert "Cedar Clinic" not in week2
+    assert "You asked." not in week2
     app = _click(app, "Show me who is furthest behind")
     app = _click(app, "Back")
     assert "Week 1 of 4" in _visible(app)

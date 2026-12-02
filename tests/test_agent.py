@@ -12,6 +12,7 @@ from care_ops_agent.ui.agent import (
     estimate_tokens,
     page_context,
     public_facts,
+    reveal_on_insight,
 )
 
 
@@ -564,6 +565,70 @@ def test_mocked_answers_judge_the_claim_and_suggest_a_next_step(monkeypatch):
     assert "You asked:" not in fallback["text"]
     assert "Look next at the wider bars" in fallback["text"]
     assert "BRISTOL" not in fallback["text"]
+
+
+def test_later_weeks_hide_the_count_until_show_me(monkeypatch):
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    rows = _official_fifteen()
+    ranked = sorted(rows, key=lambda row: -row["gap_pp"])
+    summary = {"n_entities": 958, "n_with_rate": 900, "n_worse": 40, "threshold_pp": 5, "comparator": 0.261}
+    definition = {"source_label": "HRSA UDS health centers", "year": 2024}
+    seen = {}
+
+    def grab(api_key, model, system, user):
+        seen["user"] = user
+        seen["size"] = estimate_tokens(system + user)
+        return "The bars are on the page. The place to open is still hidden."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", grab)
+    facts2 = agent_facts(2, summary, ranked, definition, open_tasks=0)
+    hidden = agent_turn(2, facts2, "Who is furthest behind?", revealed=False, rows=rows)
+    assert hidden["backend"] == "groq"
+    assert "BRISTOL" not in hidden["text"] and "49.8" not in seen["user"]
+    assert seen["size"] <= PROMPT_TOKEN_CAP
+    assert reveal_on_insight(2, "BRISTOL BAY BOROUGH is behind", ranked)
+    assert not reveal_on_insight(3, "BRISTOL BAY BOROUGH is the one to file", ranked)
+    print(f"week2_hidden_prompt_tokens={seen['size']}")
+
+    facts3 = agent_facts(3, summary, ranked, definition, open_tasks=0)
+
+    def zero(api_key, model, system, user):
+        seen["w3"] = user
+        seen["w3_size"] = estimate_tokens(system + user)
+        return "Open 0 tasks now. The spreadsheet is the review list."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", zero)
+    waiting = agent_turn(3, facts3, "Should we open a task?", revealed=False, rows=rows)
+    assert "open_tasks" not in seen["w3"]
+    assert "0 tasks" not in waiting["text"]
+    assert "review list" in waiting["text"]
+    assert waiting["backend"] == "groq"
+    assert seen["w3_size"] <= PROMPT_TOKEN_CAP
+    print(f"week3_hidden_prompt_tokens={seen['w3_size']}")
+
+    def four(api_key, model, system, user):
+        return "Resolve closes 4 tasks from this visit. The owner's list stays as it is."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", four)
+    facts4 = agent_facts(4, summary, ranked, definition, open_tasks=4)
+    facts4["tableau_linked"] = 0
+    closed = agent_turn(4, facts4, "What should we close?", revealed=False, rows=rows)
+    assert "4 tasks" not in closed["text"]
+    assert "owner's list" in closed["text"].lower() or "owner" in closed["text"].lower()
+    assert closed["backend"] == "groq"
+
+    def counted(api_key, model, system, user):
+        seen["w4_size"] = estimate_tokens(system + user)
+        assert "open_tasks=4" in user
+        return "Resolve closes 4 tasks from this visit. The owner's list stays as it is."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", counted)
+    shown = agent_turn(4, facts4, "What should we close?", revealed=True, rows=rows)
+    assert shown["backend"] == "groq"
+    assert "4 tasks" in shown["text"]
+    assert seen["w4_size"] <= PROMPT_TOKEN_CAP
+    print(f"week4_shown_prompt_tokens={seen['w4_size']}")
 
 
 def test_a_name_or_the_gap_matches_the_insight():

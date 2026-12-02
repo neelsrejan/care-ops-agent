@@ -38,6 +38,8 @@ from care_ops_agent.ui.agent import (
     agent_turn,
     example_prompts,
     insight_matches,
+    page_context,
+    reveal_on_insight,
 )
 from care_ops_agent.ui.plain import (
     chart_label,
@@ -829,6 +831,79 @@ def _resolve() -> str:
     return sentence
 
 
+def _bars_as_rows(bars: list[dict]) -> list[dict]:
+    rows = []
+    for bar in bars:
+        rate = bar.get("rate_percent")
+        rows.append({
+            "entity_name": bar.get("name") or "",
+            "state": bar.get("state") or "",
+            "gap_pp": bar.get("gap_pp"),
+            "rate": None if rate is None else float(rate) / 100.0,
+        })
+    return rows
+
+
+def _week_facts(view: dict, week: int) -> dict:
+    open_tasks = sum(
+        1
+        for item in st.session_state.opened
+        if str(item.get("session_id") or "") == str(st.session_state.visit_id)
+    )
+    facts = agent_facts(
+        week,
+        view.get("summary"),
+        view.get("rows"),
+        view.get("definition"),
+        open_tasks=open_tasks,
+    )
+    if week == 4:
+        tableau = os.environ.get("TABLEAU_PUBLIC_URL", "").strip()
+        facts["tableau_linked"] = 1 if tableau.startswith("https://public.tableau.com/") else 0
+    return facts
+
+
+def _week_reply(
+    view: dict,
+    week: int,
+    question: str = "",
+    *,
+    revealed: bool,
+    table_rows: list[dict] | None = None,
+    state: str = "",
+    search: str = "",
+) -> dict:
+    return agent_turn(
+        week,
+        _week_facts(view, week),
+        question,
+        revealed=revealed,
+        rows=view.get("rows"),
+        table_rows=table_rows,
+        state=state,
+        search=search,
+    )
+
+
+def _chart_rows(view: dict, week: int, *, revealed: bool) -> list[dict]:
+    context = page_context(
+        _week_facts(view, week),
+        view.get("rows"),
+        revealed=revealed,
+        limit=5 if week >= 2 else CHART_LIMIT,
+        hide_worst=week <= 2,
+    )
+    return _bars_as_rows(context["chart"]["bars"])
+
+
+def _render_gap_table(rows: list[dict]) -> None:
+    frame = pd.DataFrame(table_records(rows))
+    if frame.empty:
+        return
+    keep = [key for key in ("name", "state", "rate_percent", "gap_pp") if key in frame.columns]
+    st.dataframe(frame[keep], width="stretch", hide_index=True)
+
+
 def _render_week_body(week: int, view: dict) -> None:
     rows = view["rows"]
     summary = view["summary"]
@@ -847,54 +922,45 @@ def _render_week_body(week: int, view: dict) -> None:
         _render_table(shown, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
         return
     if week == 2:
-        st.markdown("**On this page.** The five places furthest behind. Week 1 showed the longer list.")
-        _render_focus(rows)
-        st.subheader("The improvement cycle")
-        st.write(
-            "Plan: name the place furthest behind. "
-            "Do: open that work in week 3. "
-            "Study: compare the next result with the same national rate. "
-            "Act: close this visit in week 4."
-        )
+        focus = _chart_rows(view, 2, revealed=int(st.session_state.shown_week) >= 2)
+        if focus:
+            _render_chart(focus)
+            _render_gap_table(focus)
+        else:
+            st.caption("The widest bar stays off this chart until Show me.")
         return
     if week == 3:
-        st.markdown("**On this page.** Spreadsheet, Asana, Salesforce.")
+        focus = _chart_rows(view, 3, revealed=True)
+        if focus:
+            _render_chart(focus)
+            _render_gap_table(focus)
         records = table_records(widest_rows(rows, limit=CHART_LIMIT))
-        download, note = st.columns([1, 2])
-        with download:
-            st.download_button(
-                "Download the Excel review",
-                table_xlsx(
-                    records,
-                    title=view["definition"]["measure_label"],
-                    source_id=st.session_state.source_id,
-                    measure_id=st.session_state.measure_id,
-                ),
-                file_name="care_gap_review.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                on_click=_mark_download,
-                args=("care_gap_review.xlsx",),
-            )
-        with note:
-            st.caption(
-                f"Saves care_gap_review.xlsx with the {len(records)} places furthest behind "
-                "and the same column names as the table."
-            )
-        _show_download_note()
+        st.download_button(
+            "Download the Excel review",
+            table_xlsx(
+                records,
+                title=view["definition"]["measure_label"],
+                source_id=st.session_state.source_id,
+                measure_id=st.session_state.measure_id,
+            ),
+            file_name="care_gap_review.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
         title = view["definition"]["measure_label"]
         _run_action("Add an Asana task", "asana", lambda: _add_asana(title))
         _show_note("asana")
         _run_action("Add a Salesforce task", "salesforce", lambda: _add_salesforce(title))
         _show_note("salesforce")
         return
-    st.markdown("**On this page.** The public chart, then the close.")
+    focus = _chart_rows(view, 4, revealed=True)
+    if focus:
+        _render_chart(focus)
+        _render_gap_table(focus)
     tableau = os.environ.get("TABLEAU_PUBLIC_URL", "").strip()
     if tableau.startswith("https://public.tableau.com/"):
         st.link_button("Open the Tableau Public chart", tableau)
     else:
         st.write(tableau_unlinked_message())
-    if not (st.session_state.closed_summary and not st.session_state.opened):
-        st.write("Resolve closes only the tasks this visit opened. The owner's list stays as it is.")
     _run_action("Resolve this visit", "resolve", _resolve)
     with st.container():
         _show_note("resolve")
@@ -972,24 +1038,11 @@ def _week1_reply(
     state: str = "",
     search: str = "",
 ) -> dict:
-    open_tasks = sum(
-        1
-        for item in st.session_state.opened
-        if str(item.get("session_id") or "") == str(st.session_state.visit_id)
-    )
-    facts = agent_facts(
+    return _week_reply(
+        view,
         1,
-        view.get("summary"),
-        view.get("rows"),
-        view.get("definition"),
-        open_tasks=open_tasks,
-    )
-    return agent_turn(
-        1,
-        facts,
         question,
         revealed=revealed,
-        rows=view.get("rows"),
         table_rows=table_rows,
         state=state,
         search=search,
@@ -1039,6 +1092,25 @@ def _take_week1_message(
     _remember_week1(view, text, shown=reveal, table_rows=table_rows, state=state, search=search)
 
 
+def _store_talk(view: dict, week: int, question: str, *, shown: bool, table_rows=None, state: str = "", search: str = "") -> None:
+    text = str(question or "").strip()
+    if not text:
+        return
+    reveal = shown or reveal_on_insight(week, text, view.get("rows"))
+    if reveal and not shown:
+        st.session_state.shown_week = max(int(st.session_state.shown_week), week)
+    result = _week_reply(
+        view,
+        week,
+        text,
+        revealed=reveal,
+        table_rows=table_rows,
+        state=state,
+        search=search,
+    )
+    st.session_state.last_reply = {"week": week, "user_text": text, "shown": reveal, **result}
+
+
 def _render_week1_talk(
     view: dict,
     *,
@@ -1046,39 +1118,26 @@ def _render_week1_talk(
     table_rows: list[dict] | None = None,
     state: str = "",
     search: str = "",
+    week: int = 1,
 ) -> None:
     st.subheader("Talk to the agent")
     st.caption("Type a question, or type what you think is going on. The reply uses the chart and the table.")
     nonce = int(st.session_state.talk_nonce)
-    with st.form("talk-form", clear_on_submit=True):
-        message = st.text_input("Your question or insight", key=f"talk-{nonce}")
+    with st.form(f"talk-form-{week}", clear_on_submit=True):
+        message = st.text_input("Your question or insight", key=f"talk-{week}-{nonce}")
         submitted = st.form_submit_button("Tell the agent", type="primary")
     if submitted and str(message or "").strip():
-        _take_week1_message(
-            view,
-            str(message),
-            shown=shown,
-            table_rows=table_rows,
-            state=state,
-            search=search,
-        )
+        _store_talk(view, week, str(message), shown=shown, table_rows=table_rows, state=state, search=search)
         st.session_state.talk_nonce = nonce + 1
         st.rerun()
     st.caption("Or try one of these.")
-    for index, prompt in enumerate(example_prompts(1)):
-        if st.button(prompt, key=f"ex-1-{index}"):
-            _take_week1_message(
-                view,
-                prompt,
-                shown=shown,
-                table_rows=table_rows,
-                state=state,
-                search=search,
-            )
+    for index, prompt in enumerate(example_prompts(week)):
+        if st.button(prompt, key=f"ex-{week}-{index}"):
+            _store_talk(view, week, prompt, shown=shown, table_rows=table_rows, state=state, search=search)
             st.rerun()
     last = st.session_state.last_reply or {}
     same_state = "shown" in last and bool(last.get("shown")) == bool(shown)
-    if int(last.get("week") or 0) == 1 and last.get("text") and same_state:
+    if int(last.get("week") or 0) == week and last.get("text") and same_state:
         said = str(last.get("user_text") or "")
         if said and said != "Show me":
             st.markdown("**You asked.** " + said)
@@ -1153,29 +1212,32 @@ def _render_weeks() -> None:
         _clear_banner()
     spec = WEEKS[week - 1]
     st.progress(week / 4)
-    st.caption(f"Week {week} of 4. {spec.title}")
-    st.subheader(spec.title)
+    st.subheader(f"Week {week} of 4 — {spec.title}")
     st.write(spec.intro)
     _render_gloss(spec)
     if st.session_state.banner and int(st.session_state.banner_week) == week:
         st.info(st.session_state.banner)
     shown = int(st.session_state.shown_week) >= week
-    if not shown:
-        if st.button(spec.show_label, type="primary", key=f"show-{week}"):
-            _clear_banner()
-            st.session_state.shown_week = week
-            st.rerun()
-        return
     view, error = _load_view()
     if error or view is None:
         _data_error(error or "The measure did not load.")
+        view = None
     else:
         _render_week_body(week, view)
+        _render_week1_talk(view, shown=shown, week=week)
+    if view is not None and st.button(spec.show_label, type="primary", key=f"show-{week}", disabled=shown):
+        with st.spinner("The agent is reading this week's counts."):
+            result = _week_reply(view, week, revealed=True)
+        st.session_state.last_reply = {"week": week, "user_text": "Show me", "shown": True, **result}
+        st.session_state.shown_week = max(int(st.session_state.shown_week), week)
+        st.rerun()
+    if not shown:
+        st.caption("Press Show me to see this week's finding.")
     if week > 1 and st.button("Back", key="week-back"):
         _clear_banner()
         st.session_state.week = week - 1
         st.rerun()
-    if spec.next_label and st.button(spec.next_label, type="primary", key="week-next"):
+    if spec.next_label and st.button(spec.next_label, type="primary", key="week-next", disabled=not shown):
         _clear_banner()
         st.session_state.week = week + 1
         st.rerun()

@@ -118,8 +118,13 @@ def _click(app, label: str):
     return _run(app)
 
 
-def _box(app, label: str):
-    return next(item for item in app.selectbox if item.label == label)
+def _field(app, label: str):
+    return next(item for item in app.text_input if item.label == label)
+
+
+def _assert_no_menus(app) -> None:
+    for kind in ("selectbox", "multiselect", "expander"):
+        assert len(list(getattr(app, kind))) == 0
 
 
 def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
@@ -144,7 +149,8 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     assert "Talk to the agent" in before
     assert "have a rate" not in before
     assert len(list(app.expander)) == 0
-    assert "stBaseButton-primary" in before and "#FFFFFF" in before
+    assert "stBaseButton-primary" in before and "stDownloadButton" in before and "#FFFFFF" in before
+    _assert_no_menus(app)
     order = []
     for node in app.main:
         kind = str(getattr(node, "type", "") or "")
@@ -159,7 +165,7 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     assert "Talk to the agent" in after
     assert "have a rate" in after
     assert "hosted model was not used" in after
-    _box(app, "State").select("TX")
+    _field(app, "State code").set_value("TX")
     app = _run(app)
     next(item for item in app.text_input if item.label == "Name contains").set_value("Cedar")
     app = _run(app)
@@ -176,6 +182,7 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     app = _click(app, "Next: Diagnose")
     app = _click(app, "Next: Do the work")
     assert "Week 3 of 4" in _visible(app)
+    _assert_no_menus(app)
     assert app.session_state["slice_state"] == "TX"
     assert app.session_state["slice_search"] == "Cedar"
 
@@ -187,7 +194,9 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     app = _click(app, "Next: Close out")
     assert "Asana isn't connected in this demo" not in _visible(app)
     assert "Week 4 of 4" in _visible(app)
+    _assert_no_menus(app)
     app = _click(app, "Show me the close-out")
+    _assert_no_menus(app)
     app = _click(app, "Resolve this visit")
     assert "has not opened a record" in _visible(app)
     shown = _visible(app)

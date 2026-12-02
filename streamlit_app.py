@@ -64,7 +64,6 @@ from care_ops_agent.public.walkthrough import (
     measure_for,
     prompts_for,
     recommendation_note,
-    state_options,
     step_index,
     table_records,
     widest_rows,
@@ -137,7 +136,7 @@ def _init_state() -> None:
         "measure_id",
         measure_for(st.session_state.focus_id, st.session_state.source_id),
     )
-    st.session_state.setdefault("slice_state", "All")
+    st.session_state.setdefault("slice_state", "")
     st.session_state.setdefault("slice_search", "")
     st.session_state.setdefault("week", 1)
     st.session_state.setdefault("shown_week", 0)
@@ -514,15 +513,16 @@ def _hrsa_note(source_id: str, measure_id: str) -> None:
 
 
 def _slice_controls(rows: list[dict]) -> tuple[str, str]:
-    options = state_options(rows)
-    if st.session_state.slice_state not in options:
-        st.session_state.slice_state = "All"
+    """State is a text field. An empty box means every state."""
+    del rows
     left, right = st.columns(2)
     with left:
-        st.selectbox("State", options, key="slice_state")
+        st.text_input("State code", key="slice_state")
     with right:
         st.text_input("Name contains", key="slice_search")
-    return st.session_state.slice_state, st.session_state.slice_search
+    typed = str(st.session_state.slice_state or "").strip().upper()
+    state = "All" if typed in {"", "ALL"} else typed
+    return state, st.session_state.slice_search
 
 
 def _render_guided() -> None:

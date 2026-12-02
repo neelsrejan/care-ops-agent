@@ -19,6 +19,7 @@ _NUMBER_WORDS = frozenset({
     "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
     "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty",
     "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million",
+    "dozen",
 })
 
 
@@ -55,31 +56,80 @@ def _ollama(settings: Settings, draft: str, facts: dict[str, Any], system_prompt
     return str(response.json()["message"]["content"])
 
 
+class GroqCallError(RuntimeError):
+    """A hosted-model failure. ``kind`` is a class name or HTTP status, never a secret."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
+
+
+def _failure_kind(exc: BaseException) -> str:
+    import httpx
+
+    if isinstance(exc, GroqCallError):
+        return exc.kind
+    if isinstance(exc, httpx.TimeoutException):
+        return "TimeoutException"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if str(exc) == "empty reply":
+        return "empty reply"
+    return type(exc).__name__
+
+
+def _groq_body(model: str, system: str, user: str) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "temperature": 0,
+        "max_completion_tokens": 1024,
+    }
+    if model.startswith("qwen/"):
+        body["reasoning_effort"] = "none"
+    elif "gpt-oss" in model:
+        body["reasoning_effort"] = "low"
+    return body
+
+
 def _groq_complete(api_key: str, model: str, system: str, user: str) -> str:
     """One Groq chat call. The key is sent only as a header and is not returned."""
     import httpx
 
     from care_ops_agent.config import GROQ_CHAT_URL
 
-    response = httpx.post(
-        GROQ_CHAT_URL,
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json={
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "temperature": 0,
-            "max_tokens": 600,
-        },
-        timeout=15.0,
-    )
-    response.raise_for_status()
-    content = str(response.json()["choices"][0]["message"].get("content") or "")
-    if not content.strip():
-        raise RuntimeError("empty reply")
-    return content
+    last: BaseException | None = None
+    for attempt in range(2):
+        try:
+            response = httpx.post(
+                GROQ_CHAT_URL,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json=_groq_body(model, system, user),
+                timeout=30.0,
+            )
+            response.raise_for_status()
+            message = response.json()["choices"][0]["message"]
+            content = str(message.get("content") or "").strip()
+            if not content:
+                raise RuntimeError("empty reply")
+            return content
+        except Exception as exc:
+            last = exc
+            kind = _failure_kind(exc)
+            if attempt == 0 and kind in {
+                "TimeoutException",
+                "HTTP 429",
+                "HTTP 500",
+                "HTTP 502",
+                "HTTP 503",
+                "empty reply",
+            }:
+                continue
+            raise GroqCallError(kind) from None
+    raise GroqCallError(_failure_kind(last or RuntimeError("empty reply")))
 
 
 def ask_model(system: str, user: str, facts: dict[str, Any]) -> dict[str, Any] | None:
@@ -89,12 +139,12 @@ def ask_model(system: str, user: str, facts: dict[str, Any]) -> dict[str, Any] |
         return None
     try:
         text = _groq_complete(settings.groq_api_key, settings.groq_model, system, user)
-    except Exception:
+    except Exception as exc:
         return {
             "text": "",
             "backend": "deterministic",
             "fidelity": {"ok": True, "unknown": []},
-            "fallback_reason": "The hosted model did not answer.",
+            "fallback_reason": f"The hosted model did not answer ({_failure_kind(exc)}).",
         }
     checked = check_narrative(text, facts)
     if not checked.ok or _adds_number_word(text, user):
@@ -132,12 +182,12 @@ def narrate(
             }
         try:
             text = _groq_complete(settings.groq_api_key, settings.groq_model, prompt, draft)
-        except Exception:
+        except Exception as exc:
             return {
                 "text": draft,
                 "backend": "deterministic",
                 "fidelity": base.to_dict(),
-                "fallback_reason": "The hosted model did not answer.",
+                "fallback_reason": f"The hosted model did not answer ({_failure_kind(exc)}).",
             }
         checked = check_narrative(text, facts)
         if not checked.ok or _adds_number_word(text, draft):

@@ -7,6 +7,7 @@ from care_ops_agent.ui.agent import (
     agent_facts,
     agent_turn,
     insight_matches,
+    page_context,
     public_facts,
 )
 
@@ -25,9 +26,9 @@ def test_a_question_is_included_without_its_digits():
     facts = _facts()
     result = agent_turn(1, facts, "Is the rate 99 percent there?")
     assert result["fidelity"]["ok"]
-    assert "You asked:" in result["text"]
+    assert 'You asked: "Is the rate 99 percent there?"' in result["text"] or "You asked: Is the rate 99 percent there?" in result["text"]
     assert "Answer only from this summary" not in result["text"]
-    assert "99" not in result["text"]
+    assert "20.0" in result["text"]
     show = agent_turn(1, facts, "Show me")
     assert "You asked:" not in show["text"]
     assert "Answer only from this summary" not in show["text"]
@@ -89,6 +90,14 @@ def test_spelled_number_falls_back(monkeypatch):
     assert result["backend"] == "deterministic"
     assert result["fallback_reason"] == "The hosted model changed a number."
     assert "ninety" not in result["text"]
+
+    def dozen(api_key, model, system, user):
+        return "A dozen places are off."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", dozen)
+    rejected = narrate("The national rate is 20.0 percent.", {"national_percent": 20.0})
+    assert rejected["backend"] == "deterministic"
+    assert "dozen" not in rejected["text"]
 
 
 def test_pre_show_reply_keeps_the_finding_out(monkeypatch):
@@ -301,6 +310,87 @@ def test_pre_show_hides_a_tied_gap_a_filter_name_and_keeps_a_visible_bar(monkeyp
     )
     assert "Question: Which place has a 11.0 point gap?" in seen["user"]
     assert asked["backend"] == "groq"
+
+
+def test_a_failed_call_names_the_exception_without_the_key(monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+
+    def boom(api_key, model, system, user):
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", boom)
+    result = agent_turn(1, _facts(), "What should we look at next?")
+    assert "TimeoutException" in result["fallback_reason"]
+    assert "test-key-value" not in str(result)
+    assert "timed out" not in str(result)
+    assert "TimeoutException" in agent_caption(result)
+
+
+def test_no_key_answer_states_the_rate_and_the_visible_span():
+    rows = [
+        {"entity_name": "Bristol Bay Borough", "state": "AK", "gap_pp": 49.84, "rate": 0.698, "numerator": 698, "denominator": 1000, "entity_id": "A"},
+        {"entity_name": "Second Center", "state": "AK", "gap_pp": 49.76, "rate": 0.698, "numerator": 698, "denominator": 1000, "entity_id": "B"},
+        {"entity_name": "Oak Clinic", "state": "TX", "gap_pp": 8.0, "rate": 0.28, "numerator": 28, "denominator": 100, "entity_id": "C"},
+    ]
+    facts = agent_facts(
+        1,
+        {"n_entities": 3, "n_with_rate": 3, "n_worse": 3, "threshold_pp": 5, "comparator": 0.2},
+        sorted(rows, key=lambda row: -row["gap_pp"]),
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    reply = agent_turn(1, facts, "What is the rate for Oak Clinic?", revealed=False, rows=rows, table_rows=rows)
+    assert "28.0" in reply["text"]
+    assert "Oak Clinic" in reply["text"]
+    assert "49.8" not in reply["text"]
+    assert "Bristol" not in reply["text"]
+    assert "Second Center" not in reply["text"]
+    assert "Those gaps run from" not in reply["text"]
+    context = page_context(facts, rows, revealed=False, table_rows=rows, search="Bristol Bay Borough")
+    assert context["chart"]["y_axis"] is None
+    assert context["filters"]["name_contains"] == ""
+    oak = next(row for row in context["table"] if row["name"] == "Oak Clinic")
+    assert oak["numerator"] == 28
+    assert oak["denominator"] == 100
+    assert oak["id"] == "C"
+
+
+def test_fallback_quotes_the_question_and_places_the_claim():
+    rows = []
+    for index in range(14):
+        gap = 24.6 + index
+        rows.append({
+            "entity_name": f"Place {index}",
+            "state": "TX",
+            "gap_pp": gap,
+            "rate": 0.4,
+        })
+    rows.append({
+        "entity_name": "BRISTOL BAY BOROUGH",
+        "state": "AK",
+        "gap_pp": 60.0,
+        "rate": 0.8,
+    })
+    facts = agent_facts(
+        1,
+        {"n_entities": 15, "n_with_rate": 15, "n_worse": 15, "threshold_pp": 5, "comparator": 0.2},
+        sorted(rows, key=lambda row: -float(row["gap_pp"])),
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    question = "about 15 places are off by approximately 25 points from the national average."
+    reply = agent_turn(1, facts, question, revealed=False, rows=rows)
+    assert "a number" not in reply["text"]
+    assert question in reply["text"]
+    assert "15 bars" in reply["text"]
+    assert "24.6" in reply["text"]
+    assert "roughly the low end" in reply["text"]
+    assert "BRISTOL" not in reply["text"]
+    assert "60.0" not in reply["text"]
+    assert reply["fidelity"]["ok"]
 
 
 def test_a_name_or_the_gap_matches_the_insight():

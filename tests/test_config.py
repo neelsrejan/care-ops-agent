@@ -1,4 +1,4 @@
-from care_ops_agent.config import MEASURE_TARGETS, load_settings
+from care_ops_agent.config import DEFAULT_GROQ_MODEL, MEASURE_TARGETS, load_settings
 
 
 def test_defaults_rules_only(monkeypatch):
@@ -31,6 +31,19 @@ def test_unset_backend_uses_groq_only_when_a_key_is_present(monkeypatch):
     loaded = load_settings()
     assert loaded.llm_backend == "groq"
     assert "present-not-printed" not in repr(loaded)
+
+
+def test_retired_groq_model_ids_map_to_the_default(monkeypatch):
+    monkeypatch.delenv("LLM_BACKEND", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("GROQ_MODEL", "llama-3.1-8b-instant")
+    assert load_settings().groq_model == "qwen/qwen3.8-27b"
+    monkeypatch.setenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    assert load_settings().groq_model == "qwen/qwen3.8-27b"
+    monkeypatch.setenv("GROQ_MODEL", "qwen/qwen3.8-27b")
+    assert load_settings().groq_model == "qwen/qwen3.8-27b"
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    assert load_settings().groq_model == DEFAULT_GROQ_MODEL
 
 
 def test_measures():

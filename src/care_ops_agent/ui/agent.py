@@ -155,6 +155,11 @@ def _prompt_words() -> set[str]:
     return words
 
 
+def reveal_on_insight(week: int, message: str, rows: list[dict[str, Any]] | None) -> bool:
+    """Weeks 1 and 2 reveal when the typed text names the hidden place. Later weeks do not."""
+    return int(week) <= 2 and insight_matches(message, rows)
+
+
 def insight_matches(message: str, rows: list[dict[str, Any]] | None) -> bool:
     """True when the typed text names the furthest-behind place or its gap."""
     text = re.sub(r"\s+", " ", str(message or "").strip().lower())
@@ -309,17 +314,19 @@ def page_context(
     table_rows: list[dict[str, Any]] | None = None,
     state: str = "",
     search: str = "",
+    limit: int = CHART_LIMIT,
+    hide_worst: bool = True,
 ) -> dict[str, Any]:
-    """Grounded figures for one reply. Before Show me, the widest bar is left out."""
+    """Grounded figures for one reply. Weeks 1 and 2 leave the widest bar out until Show me."""
     ranked = sorted(
         (row for row in (rows or []) if row.get("gap_pp") is not None),
         key=lambda row: -float(row["gap_pp"]),
-    )[:CHART_LIMIT]
+    )[:limit]
     chart_bars = []
     hidden = 0
     for row in ranked:
         bar = _bar(row)
-        if not revealed and _is_worst(bar, facts):
+        if hide_worst and not revealed and _is_worst(bar, facts):
             hidden += 1
             continue
         chart_bars.append(bar)
@@ -328,7 +335,7 @@ def page_context(
         bar = _bar(row)
         if bar["gap_pp"] is None and not bar["name"]:
             continue
-        if not revealed and _is_worst(bar, facts):
+        if hide_worst and not revealed and _is_worst(bar, facts):
             continue
         table.append(bar)
     base = facts if revealed else public_facts(facts)
@@ -411,7 +418,11 @@ def _attach_stats(context: dict[str, Any]) -> None:
 def _is_next_question(question: str) -> bool:
     text = re.sub(r"[^a-z\s]", "", str(question or "").lower())
     text = re.sub(r"\s+", " ", text).strip()
-    return text in {"what should we look at next", "what should we do next"} or "look at next" in text
+    return (
+        text in {"what should we look at next", "what should we do next", "what should we close"}
+        or "look at next" in text
+        or "do next" in text
+    )
 
 
 def _next_suggestion(context: dict[str, Any], *, revealed: bool) -> str:
@@ -434,6 +445,22 @@ def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) 
     """An answer from the figures when no hosted model is available."""
     asked = str(question or "").strip()
     chart = context["chart"]
+    week_number = int(context.get("week") or 1)
+    if _is_next_question(asked) and week_number >= 3:
+        if revealed and "open_tasks" in context:
+            count = context["open_tasks"]
+            if week_number == 4:
+                return (
+                    f"Resolve closes {count} tasks from this visit. The owner's list stays as it is."
+                )
+            name = (context.get("furthest") or {}).get("name") or "the widest bar"
+            return f"File the work for {name}. {count} tasks from this visit are still open."
+        if week_number == 4:
+            return (
+                "The close-out count stays hidden until Show me. "
+                "Resolve closes only this visit's tasks. The owner's list stays as it is."
+            )
+        return "The task count stays hidden until Show me. The chart on this page is the review list."
     if _is_next_question(asked):
         return _next_suggestion(context, revealed=revealed)
     parts: list[str] = []
@@ -491,6 +518,23 @@ def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) 
             f"The furthest behind is {furthest['name']} at {furthest['rate_percent']} percent, "
             f"{furthest['gap_pp']} points worse."
         )
+    if week_number == 2 and revealed and furthest.get("name"):
+        parts.append(f"Plan: open the work on {furthest['name']}.")
+    if week_number >= 3 and revealed and "open_tasks" in context:
+        count = context["open_tasks"]
+        if week_number == 4:
+            parts.append(
+                f"{count} tasks from this visit are still open. "
+                "Resolve closes only those. The owner's list stays as it is."
+            )
+        else:
+            parts.append(
+                f"File the work for the place furthest behind. {count} tasks from this visit are still open."
+            )
+    elif week_number == 4:
+        parts.append("The close-out count stays hidden until Show me. The owner's list stays as it is.")
+    elif week_number == 3:
+        parts.append("The task count stays hidden until Show me.")
     return " ".join(parts)
 
 
@@ -527,7 +571,16 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
                 f"year={context.get('reporting_year')}"
             ),
             f"bars_on_chart={chart.get('n_bars')} hidden={chart.get('hidden_bars')}",
+            f"week={context.get('week') or 1}",
         ]
+        if context.get("workbook_rows") is not None:
+            lines.append(f"workbook_rows={context['workbook_rows']}")
+        if context.get("open_tasks") is not None:
+            lines.append(f"open_tasks={context['open_tasks']}")
+        if context.get("tableau_linked") is not None:
+            lines.append(f"tableau_linked={context['tableau_linked']}")
+        if context.get("plan_note"):
+            lines.append(str(context["plan_note"]))
         if gaps:
             lines.append(f"visible_gaps={min(gaps)} to {max(gaps)}")
         stats = context.get("stats") or {}
@@ -571,6 +624,14 @@ def _sentences(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
 
 
+_HIDDEN_COUNT = re.compile(r"\b(tasks?|resolve)\b", re.IGNORECASE)
+
+
+def _leaks_hidden_count(text: str) -> bool:
+    """A task or close-out count. The digit may already appear on the page for another reason."""
+    return bool(_HIDDEN_COUNT.search(text) and re.search(r"\d", text))
+
+
 def _kept_model_text(
     text: str,
     context: dict[str, Any],
@@ -578,13 +639,14 @@ def _kept_model_text(
     prompt: str,
     *,
     revealed: bool,
+    hide_count: bool = False,
 ) -> tuple[str, bool]:
-    """Drop sentences that invent a number or name the hidden bar. Keep the rest."""
+    """Drop sentences that invent a number, name the hidden bar, or state a hidden count. Keep the rest."""
     kept: list[str] = []
     dropped = False
     for sentence in _sentences(text):
         invented = not check_narrative(sentence, context).ok or _adds_number_word(sentence, prompt)
-        hidden = not revealed and _leaks_finding(sentence, facts)
+        hidden = (not revealed and _leaks_finding(sentence, facts)) or (hide_count and _leaks_hidden_count(sentence))
         if invented or hidden:
             dropped = True
             continue
@@ -622,7 +684,8 @@ def agent_turn(
     search: str = "",
 ) -> dict[str, Any]:
     """The model answers the question from the page. Python only supplies figures and checks them."""
-    del week
+    week_number = int(week)
+    hide_worst = week_number <= 2
     context = page_context(
         facts,
         rows,
@@ -630,7 +693,25 @@ def agent_turn(
         table_rows=table_rows,
         state=state,
         search=search,
+        limit=5 if week_number >= 2 else CHART_LIMIT,
+        hide_worst=hide_worst,
     )
+    context["week"] = week_number
+    if week_number >= 3:
+        context["workbook_rows"] = min(
+            CHART_LIMIT,
+            sum(1 for row in (rows or []) if row.get("gap_pp") is not None),
+        )
+    if week_number >= 3 and revealed:
+        context["open_tasks"] = int(facts.get("open_tasks") or 0)
+    if week_number == 4 and facts.get("tableau_linked") is not None:
+        context["tableau_linked"] = int(facts.get("tableau_linked") or 0)
+    if week_number == 2 and not revealed:
+        context["plan_note"] = "The place to open is hidden. Do not name it or its gap."
+    elif week_number >= 3 and not revealed:
+        context["plan_note"] = (
+            "The task count is hidden. Do not say how many tasks are open or how many Resolve closes."
+        )
     raw = str(question or "")
     if len(raw) > MAX_QUESTION_CHARS:
         answer = _fallback_answer("", context, revealed=revealed)
@@ -646,10 +727,20 @@ def agent_turn(
     text = _strip_internal(str(model.get("text") or ""))
     if model.get("backend") != "groq":
         return _grounded(answer, context, reason=model.get("fallback_reason"))
-    kept, dropped = _kept_model_text(text, context, facts, payload, revealed=revealed)
+    hide_count = week_number >= 3 and not revealed
+    kept, dropped = _kept_model_text(
+        text,
+        context,
+        facts,
+        payload,
+        revealed=revealed or not hide_worst,
+        hide_count=hide_count,
+    )
     if not kept:
         reason = str(model.get("fallback_reason") or "") or "The hosted model changed a number."
-        if not revealed and text and _leaks_finding(text, facts):
+        if hide_worst and not revealed and text and _leaks_finding(text, facts):
+            reason = "The hosted model named a hidden place."
+        elif hide_count and text and _leaks_hidden_count(text):
             reason = "The hosted model named a hidden place."
         return _grounded(answer, context, reason=reason)
     checked = check_narrative(kept, context)

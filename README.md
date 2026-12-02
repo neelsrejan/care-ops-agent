@@ -27,7 +27,7 @@ python -m care_ops_agent.public.status
 streamlit run streamlit_app.py
 ```
 
-The public app is https://care-ops-agent.streamlit.app/. It opens on a four-week story. Week 1 hides the finding until **Show me**, then a talk-back agent answers from the counts Python already computed. Weeks 2 to 4 are unchanged in this pass.
+The public app is https://care-ops-agent.streamlit.app/. Each week shows its chart first. Talk to the agent sits under that chart, and the typed question is printed above the reply. Show me reveals that week's finding. The hosted model answers from the bars on that week.
 
 1. **Week 1, Find the gaps.** Public HRSA, CMS, and CDC rates. Python computes the comparator and the gaps.
 2. **Week 2, Decide where to look.** The widest gaps and a PDSA line. The sentence uses only those computed numbers.
@@ -40,7 +40,7 @@ The public app is https://care-ops-agent.streamlit.app/. It opens on a four-week
 | Asana | One task per visit, closed by Resolve or the Sunday cleanup | `pm/asana.py`, `act.py`, `visits.py` | `ASANA_BACKEND`, `ASANA_ACCESS_TOKEN`, `ASANA_WORKSPACE_GID`, `ASANA_SEED_GIDS`, `ASANA_OWNER_PASSCODE` |
 | Salesforce | One Task per visit when the Developer Edition org is set | `crm/client.py`, `act.py` | `SALESFORCE_BACKEND`, `SF_LOGIN_URL`, `SF_CLIENT_ID`, `SF_CLIENT_SECRET`, `SF_USERNAME`, `SF_PASSWORD`, `SF_SECURITY_TOKEN`, `SF_SEED_IDS` |
 | Tableau Public | Link to the published chart | `streamlit_app.py` | `TABLEAU_PUBLIC_URL` |
-| Groq | Rewrites the Week 1 agent reply. Python still computes every number | `llm.py`, `ui/agent.py` | `GROQ_API_KEY`, optional `GROQ_MODEL` |
+| Groq | Answers each week's question from that week's chart. Python still computes every number | `llm.py`, `ui/agent.py` | `GROQ_API_KEY`, optional `GROQ_MODEL` |
 | Excel | Workbook of the rows on screen | `export/sheet.py` | none |
 | FHIR R4 | Offline and CI only. The hosted page does not upload bundles | `fhir/hapi.py` | none |
 

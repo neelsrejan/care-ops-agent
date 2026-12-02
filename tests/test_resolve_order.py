@@ -182,7 +182,7 @@ def test_foreign_open_task_is_not_this_visit(monkeypatch, tmp_path):
     assert "A task is open in Asana for this visit." not in _visible(app)
 
 
-def test_download_click_says_the_file_started(monkeypatch, tmp_path):
+def test_download_does_not_announce_a_saved_copy(monkeypatch, tmp_path):
     monkeypatch.setenv("CARE_OPS_OUT", str(tmp_path))
 
     def page() -> None:
@@ -209,11 +209,12 @@ def test_download_click_says_the_file_started(monkeypatch, tmp_path):
     assert not app.exception
     before = " ".join(str(item.value) for item in app.caption)
     assert "Started care_gap_review.xlsx." not in before
+    assert "Saves care_gap_review.xlsx" not in before
     next(item for item in app.download_button if item.label == "Download the Excel review").click()
     app = app.run()
     assert not app.exception
     after = " ".join(str(item.value) for item in app.caption)
-    assert "Started care_gap_review.xlsx." in after
+    assert "Started care_gap_review.xlsx." not in after
     next(item for item in app.button if item.label == "Next: Close out").click()
     app = app.run()
     assert not app.exception

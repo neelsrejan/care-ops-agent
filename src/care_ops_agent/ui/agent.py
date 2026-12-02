@@ -110,16 +110,12 @@ def public_facts(facts: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in facts.items() if key in _VISIBLE_KEYS}
 
 
-def _number_token(value: float) -> str:
-    token = f"{round(float(value), 1):.1f}"
-    if token.endswith(".0"):
-        return token[:-2]
-    return token
-
-
 def _has_number(text: str, value: float) -> bool:
-    token = re.escape(_number_token(value))
-    return re.search(rf"(?<![\d.]){token}(?!\d)", text) is not None
+    target = round(float(value), 1)
+    for match in re.finditer(r"(?<![\d.])(\d+(?:\.\d+)?)(?!\d)", text):
+        if abs(round(float(match.group(1)), 1) - target) <= 0.05:
+            return True
+    return False
 
 
 def _name_tokens(name: str) -> list[str]:
@@ -153,10 +149,10 @@ def insight_matches(message: str, rows: list[dict[str, Any]] | None) -> bool:
         return True
     blocked = _prompt_words()
     tokens = [part for part in _name_tokens(name) if part not in blocked]
-    if any(re.search(rf"\b{re.escape(part)}\b", text) for part in tokens):
+    if tokens and all(re.search(rf"\b{re.escape(part)}\b", text) for part in tokens):
         return True
     gap = worst.get("gap_pp")
-    if gap is None or not re.search(r"\b(gap|worse|behind|points)\b", text):
+    if gap is None or not re.search(r"\b(gap|points)\b", text):
         return False
     return _has_number(text, float(gap))
 
@@ -166,14 +162,19 @@ def _strip_internal(text: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
+def _flat(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", text.lower())
+
+
 def _leaks_finding(text: str, facts: dict[str, Any]) -> bool:
-    lowered = text.lower()
+    lowered = re.sub(r"\s+", " ", text.lower().replace("-", " "))
     if "furthest behind" in lowered or "points worse" in lowered:
         return True
     name = re.sub(r"\s+", " ", str(facts.get("worst_name") or "").strip().lower())
-    tokens = _name_tokens(name)
-    if name and name in lowered:
+    flat_name = _flat(name)
+    if name and (name in lowered or (flat_name and flat_name in _flat(text))):
         return True
+    tokens = _name_tokens(name)
     if any(re.search(rf"\b{re.escape(part)}\b", lowered) for part in tokens):
         return True
     gap = facts.get("worst_gap_pp")

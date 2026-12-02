@@ -152,12 +152,30 @@ def test_pre_show_reply_keeps_the_finding_out(monkeypatch):
     assert "Answer only from this summary" not in hidden["text"]
     assert "Look at the chart and table above" in hidden["text"]
 
+    def joined(api_key, model, system, user):
+        return "CedarClinic is where care is worst."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", joined)
+    squeezed = agent_turn(1, facts, "Where is care worse than the national rate?", revealed=False)
+    assert "cedarclinic" not in squeezed["text"].lower()
+    assert "Look at the chart and table above" in squeezed["text"]
+
+    def hyphen(api_key, model, system, user):
+        return "The furthest-behind center needs work."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", hyphen)
+    dashed = agent_turn(1, facts, "Where is care worse than the national rate?", revealed=False)
+    assert "furthest" not in dashed["text"].lower()
+    assert "Look at the chart and table above" in dashed["text"]
+
 
 def test_a_name_or_the_gap_matches_the_insight():
     rows = [{"entity_name": "Cedar Clinic", "gap_pp": 12.5, "rate": 0.4}]
     assert insight_matches("Cedar Clinic is the worst", rows)
     assert insight_matches("I think cedar is behind", rows)
     assert insight_matches("the gap is 12.5 points", rows)
+    assert insight_matches("the gap is 12.50 points", rows)
+    assert insight_matches("the gap is 2 points", [{"entity_name": "Cedar Clinic", "gap_pp": 2.0}])
     assert insight_matches("County Health Center is the worst", [
         {"entity_name": "County Health Center", "gap_pp": 12.5},
     ])
@@ -172,6 +190,10 @@ def test_a_name_or_the_gap_matches_the_insight():
     ])
     assert not insight_matches("Bravo Clinic is the worst", rows)
     assert not insight_matches("the clinic looks bad", rows)
+    assert not insight_matches("the community looks bad", [
+        {"entity_name": "Community Health Center of Laredo", "gap_pp": 9.5},
+    ])
+    assert not insight_matches("Are 2 places worse?", [{"entity_name": "Cedar Clinic", "gap_pp": 2.0}])
 
 
 def test_draft_uses_only_computed_numbers():

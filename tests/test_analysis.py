@@ -23,6 +23,8 @@ def test_severity_shrinks_a_small_state_and_flags_it():
     ]
     ranked = state_severity(rows, direction="lower_better", national=0.2)
     assert ranked[0]["state"] == "TX"
+    assert ranked[0]["rank"] == 1
+    assert ranked[0]["shrunk_gap_points"] > 0
     wyoming = next(item for item in ranked if item["state"] == "WY")
     assert wyoming["effect"] < ranked[0]["effect"]
     assert "small N" in wyoming["flags"]

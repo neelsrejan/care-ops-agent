@@ -1336,32 +1336,55 @@ def test_week_2_severity_reply_uses_the_page_context(monkeypatch):
         return replies["text"]
 
     monkeypatch.setattr("care_ops_agent.llm._groq_complete", complete)
+    from care_ops_agent.guards.numeric_fidelity import check_narrative
+
+    checked = {}
+
+    def record(text, facts):
+        checked["facts"] = facts
+        return check_narrative(text, facts)
+
+    monkeypatch.setattr("care_ops_agent.llm.check_narrative", record)
     question = "Which state has the most severe gap?"
     replies["text"] = (
-        f"{lead['state']} has the most severe state-level gap, with one center. "
-        f"Cohen's h is {lead['effect']}. "
+        f"{lead['state']} is rank {lead['rank']}. "
+        f"Its shrunk gap is {lead['shrunk_gap_points']} points and Cohen's h is {lead['effect']}. "
         f"The Wilson interval is {lead['ci_low']} to {lead['ci_high']}. "
-        f"The shrunk rate is {lead['shrunk_percent']} percent "
-        f"and the state rate is {lead['rate_percent']} percent. "
-        f"{large['state']} has {large['patients']:,} patients. "
-        "The highest center-level gap is 21.8 for OMNI FAMILY HEALTH."
+        f"{large['state']} has {large['centers']} centers and {large['patients']:,} patients."
     )
     result = agent_turn(2, facts, question, revealed=True, rows=rows)
-    assert "state-level" in seen["user"]
-    assert "center-level" in seen["user"]
-    assert "A state rate is not a center gap." in seen["user"]
+    assert "state_severity" in seen["user"]
+    assert f"rank={lead['rank']}" in seen["user"]
+    assert f"shrunk_gap_points={lead['shrunk_gap_points']}" in seen["user"]
     assert f"cohen_h={lead['effect']}" in seen["user"]
     assert f"wilson_low={lead['ci_low']}" in seen["user"]
-    assert f"shrunk_percent={lead['shrunk_percent']}" in seen["user"]
-    assert "center_gap_points" in seen["user"]
+    assert f"wilson_high={lead['ci_high']}" in seen["user"]
+    assert f"centers={lead['centers']}" in seen["user"]
+    assert f"patients={lead['patients']}" in seen["user"]
+    assert "OMNI FAMILY HEALTH" not in seen["user"]
+    assert "21.8" not in seen["user"]
+    assert "center_chart" not in seen["user"]
+    assert f"rate_percent={lead['rate_percent']}" not in seen["user"]
+    state_context = checked["facts"]
+    assert state_context["state_only"] is True
+    assert state_context["chart"]["bars"] == []
+    assert state_context["table"] == []
+    context_text = str(state_context)
+    assert "OMNI FAMILY HEALTH" not in context_text
+    assert "PALAU CENTER" not in context_text
+    assert "GUAM CENTER" not in context_text
     assert result["fallback_reason"] != PARTIAL_FIGURE
     assert "left out" not in agent_caption(result)
+    assert str(lead["shrunk_gap_points"]) in result["text"]
     assert str(lead["effect"]) in result["text"]
     assert str(lead["ci_low"]) in result["text"]
-    assert str(lead["shrunk_percent"]) in result["text"]
     assert f"{large['patients']:,}" in result["text"]
-    assert "21.8" in result["text"]
-    assert "OMNI FAMILY HEALTH" in result["text"]
+
+    replies["text"] = "OMNI FAMILY HEALTH has the largest gap at 21.8 points."
+    agent_turn(2, facts, "Which place has the most patients in poor control?", revealed=True, rows=rows)
+    assert "OMNI FAMILY HEALTH" in seen["user"]
+    assert "center_chart" in seen["user"]
+    assert "state_severity" not in seen["user"]
 
     replies["text"] = (
         f"{lead['state']} has Cohen's h {lead['effect']}. The other rate is 77.7 percent."

@@ -74,8 +74,10 @@ def state_severity(
         weight = denominator / (denominator + _PRIOR_N)
         shrunk = weight * rate + (1.0 - weight) * float(national)
         effect = _cohen_h(shrunk, float(national))
+        shrunk_gap_points = (shrunk - float(national)) * 100.0
         if direction == "higher_better":
             effect = -effect
+            shrunk_gap_points = -shrunk_gap_points
         spread = math.sqrt(max(float(national) * (1.0 - float(national)), 1e-9) / denominator)
         z_score = (rate - float(national)) / spread
         if direction == "higher_better":
@@ -103,6 +105,7 @@ def state_severity(
             "patients": int(round(denominator)),
             "rate_percent": round(rate * 100.0, 1),
             "shrunk_percent": round(shrunk * 100.0, 1),
+            "shrunk_gap_points": round(shrunk_gap_points, 1),
             "effect": round(effect, 3),
             "z_score": round(z_score, 2),
             "ci_low": None if low is None else round(low * 100.0, 1),
@@ -110,7 +113,10 @@ def state_severity(
             "flags": flags,
         })
     ranked.sort(key=lambda item: (-item["effect"], item["state"]))
-    return ranked[:limit]
+    ranked = ranked[:limit]
+    for index, item in enumerate(ranked, start=1):
+        item["rank"] = index
+    return ranked
 
 
 def _weighted_correlation(pairs: list[tuple[float, float, float]]) -> float | None:

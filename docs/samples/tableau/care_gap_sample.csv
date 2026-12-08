@@ -1,0 +1,5 @@
+level,name,state,gap_issue,severity,rate_percent,gap_points,patients_poor,patients_good,patients,measure,pct_uninsured,pct_medicaid,pct_medicare,pct_private,pct_below_100_fpl,pct_under_18,pct_18_to_64,pct_65_plus,pct_hispanic,pct_black,pct_white,pct_asian,pct_aian,pct_nhpi,pct_rural,ftes_per_1000,cost_per_patient,open_edits
+center,Cedar Clinic,TX,Diabetes poor control,0.21,60.0,20.0,30,20,50,Diabetes poor control,12.0,40.0,,,,,,,,22.0,,,,,80.0,,,1
+center,Harbor Clinic,MA,Diabetes poor control,0.176,40.0,8.0,200,300,500,Diabetes poor control,6.0,30.0,,,,,,,18.0,,,,,,0.0,,,
+state,MA,MA,Diabetes poor control,0.176,40.0,10.0,,,500,Diabetes poor control,,,,,,,,,,,,,,,,,,
+state,TX,TX,Diabetes poor control,0.21,60.0,30.0,,,50,Diabetes poor control,,,,,,,,,,,,,,,,,,

@@ -27,6 +27,7 @@ def open_asana(visit: Visit, ledger: Ledger, client: object, project_gid: str, t
         "name": name,
         "notes": f"session:{visit.id}",
         "project_gid": project_gid,
+        "section": "Problem Identified",
     })
     key = str(created.get("gid") or "")
     if not key or key in allow_keys:

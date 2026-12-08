@@ -87,11 +87,9 @@ def volume_insight(
     if gap_name == volume_name:
         return (
             f"What's new: {volume_name} is both the widest percentage gap and the place "
-            f"with the most patients in poor control, {volume_bad} patients at {volume_rate} percent. "
-            "Week 1 ranked the percentage. This week ranks the people."
+            f"with the most patients in poor control, {volume_bad} patients at {volume_rate} percent."
         )
     return (
-        f"What's new: week 1 ranked {gap_name} first by percentage points. "
         f"The most patients in poor control are at {volume_name}: {volume_bad} patients "
         f"at {volume_rate} percent. The widest gap is not the largest caseload."
     )
@@ -166,23 +164,13 @@ def column_titles(source_id: str, measure_id: str) -> dict[str, str]:
 
 
 def chart_label(name: str, state: str) -> str:
-    """Full name, wrapped. The state is a last line only when the name does not already end with it."""
+    """The published name on one line. A wrapped last line was all some charts kept."""
     words = str(name or "Unnamed").split() or ["Unnamed"]
-    lines: list[str] = []
-    current = ""
-    for word in words:
-        trial = f"{current} {word}".strip()
-        if current and len(trial) > 36:
-            lines.append(current)
-            current = word
-        else:
-            current = trial
-    if current:
-        lines.append(current)
+    text = " ".join(words)
     state_text = str(state or "").strip()
     if state_text and words[-1].casefold() != state_text.casefold():
-        lines.append(state_text)
-    return "\n".join(lines)
+        return f"{text} ({state_text})"
+    return text
 
 
 def group_large_counts(text: str) -> str:

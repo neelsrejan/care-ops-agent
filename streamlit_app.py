@@ -32,7 +32,8 @@ from care_ops_agent.act import (
     seed_keys,
 )
 from care_ops_agent.export.sheet import table_xlsx
-from care_ops_agent.export.tableau import public_gap_extract
+from care_ops_agent.export.tableau import public_walkthrough_extract
+from care_ops_agent.public.analysis import attribute_effects, state_severity
 from care_ops_agent.public.integrations import configured_tableau_url, tableau_embed_url
 from care_ops_agent.ui.agent import (
     agent_caption,
@@ -44,7 +45,6 @@ from care_ops_agent.ui.agent import (
     reveal_on_insight,
 )
 from care_ops_agent.ui.plain import (
-    carried_forward,
     chart_label,
     closed_sentence,
     closeout_sentence,
@@ -63,7 +63,6 @@ from care_ops_agent.ui.plain import (
 from care_ops_agent.ui.weeks import WEEKS
 from care_ops_agent.visits import Ledger, Tracked, Visit, VisitError
 from care_ops_agent.public.walkthrough import (
-    BANNER,
     CHART_LIMIT,
     DEFAULT_FOCUS,
     DEFAULT_SOURCE,
@@ -134,9 +133,9 @@ def _percent(rate: float | None) -> str:
 # Widget keys. Streamlit deletes a widget key at the end of a run that did not
 # render that widget. Re-assigning the key before any widget is created writes
 # it into this run's session state, which keeps the value. source_id and
-# measure_id are the free-explore query boxes. slice_state and slice_search are
-# the state and name filters, drawn on the slice step and in free explore.
-_KEPT_WIDGET_KEYS = ("source_id", "measure_id", "slice_state", "slice_search")
+# measure_id are the free-explore query boxes. slice_state and the gap bounds
+# are the filters, drawn on week 1 and on the slice step.
+_KEPT_WIDGET_KEYS = ("source_id", "measure_id", "slice_state", "slice_search", "slice_gap_low", "slice_gap_high")
 
 
 def _init_state() -> None:
@@ -152,6 +151,8 @@ def _init_state() -> None:
     )
     st.session_state.setdefault("slice_state", "")
     st.session_state.setdefault("slice_search", "")
+    st.session_state.setdefault("slice_gap_low", "")
+    st.session_state.setdefault("slice_gap_high", "")
     st.session_state.setdefault("week", 1)
     st.session_state.setdefault("shown_week", 0)
     st.session_state.setdefault("banner", "")
@@ -201,6 +202,8 @@ def _apply(prompt: Prompt) -> None:
     if prompt.clear_slice:
         st.session_state.slice_state = "All"
         st.session_state.slice_search = ""
+        st.session_state.slice_gap_low = ""
+        st.session_state.slice_gap_high = ""
     if prompt.state is not None:
         st.session_state.slice_state = prompt.state
     if prompt.search is not None:
@@ -334,12 +337,6 @@ def _banner() -> None:
         """,
         unsafe_allow_html=True,
     )
-    st.markdown(
-        f'<span class="banner-mark"></span>\n\n{BANNER}',
-        unsafe_allow_html=True,
-    )
-
-
 def _render_copy(step_id: str) -> None:
     copy = guide_copy(
         step_id,
@@ -623,17 +620,33 @@ def _hrsa_note(source_id: str, measure_id: str) -> None:
         st.info(note)
 
 
-def _slice_controls(rows: list[dict]) -> tuple[str, str]:
-    """State is a text field. An empty box means every state."""
+def _optional_float(text: str) -> float | None:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def _slice_controls(rows: list[dict]) -> tuple[str, float | None, float | None]:
+    """State plus a gap range. An empty box is the actual minimum or maximum."""
     del rows
-    left, right = st.columns(2)
+    left, mid, right = st.columns(3)
     with left:
         st.text_input("State code", key="slice_state")
+    with mid:
+        st.text_input("Gap vs national, low", key="slice_gap_low")
     with right:
-        st.text_input("Name contains", key="slice_search")
+        st.text_input("Gap vs national, high", key="slice_gap_high")
     typed = str(st.session_state.slice_state or "").strip().upper()
     state = "All" if typed in {"", "ALL"} else typed
-    return state, st.session_state.slice_search
+    return (
+        state,
+        _optional_float(st.session_state.slice_gap_low),
+        _optional_float(st.session_state.slice_gap_high),
+    )
 
 
 def _render_guided() -> None:
@@ -690,8 +703,8 @@ def _render_step_body(step_id: str, view: dict | None, rows: list[dict]) -> None
     if step_id == "brief":
         st.write(
             "You are walking a care-gap question the way a hiring manager would. "
-            "Patient charts are not public. The agent will read one free file, and Python "
-            "will compute every rate and every gap."
+            "Patient charts are not public. The agent will read one free file "
+            "and compute every rate and every gap."
         )
         st.write(focus["blurb"])
         return
@@ -721,9 +734,10 @@ def _render_step_body(step_id: str, view: dict | None, rows: list[dict]) -> None
             source_id=source_id,
             rows=rows,
         ))
-        state, search = _slice_controls(rows)
-        shown = filter_rows(rows, state=state, search=search)
-        if state != "All" or search.strip():
+        state, gap_low, gap_high = _slice_controls(rows)
+        search = str(st.session_state.get("slice_search") or "")
+        shown = filter_rows(rows, state=state, search=search, gap_low=gap_low, gap_high=gap_high)
+        if state != "All" or search.strip() or gap_low is not None or gap_high is not None:
             st.caption("The national rate stays the same. This table is the slice you picked.")
         if not shown:
             st.info("No rows match this slice.")
@@ -844,8 +858,13 @@ def _run_action(label: str, slot: str, fn) -> None:
             _remember_note(slot, fn())
     except VisitError as exc:
         _remember_note(slot, str(exc))
-    except Exception:
-        _remember_note(slot, "That action did not finish. Nothing else was changed.")
+    except Exception as exc:
+        from care_ops_agent.crm.client import SalesforceNotConfigured
+
+        if slot.startswith("salesforce") and isinstance(exc, SalesforceNotConfigured):
+            _remember_note(slot, "Salesforce is not connected, so no task was created.")
+        else:
+            _remember_note(slot, "That action did not finish. Nothing else was changed.")
     finally:
         st.session_state.busy = False
     st.rerun()
@@ -896,9 +915,23 @@ def _salesforce_client():
     )
 
 
+def _asana_board_url() -> str:
+    if not asana_ready():
+        return ""
+    from care_ops_agent.pm.asana import PROJECT_NAME, project_url
+
+    try:
+        project = _asana_client().find_project(PROJECT_NAME)
+    except Exception:
+        return ""
+    if not project:
+        return ""
+    return project_url(project)
+
+
 def _add_salesforce(title: str) -> str:
     if not salesforce_ready():
-        return visitor_unavailable("Salesforce")
+        return "Salesforce is not connected, so no task was created."
     client = _salesforce_client()
     ledger = _ledger()
     record = open_salesforce(
@@ -1074,95 +1107,20 @@ def _render_week_body(week: int, view: dict) -> None:
             measure_id=st.session_state.measure_id,
         )
         _render_note(view)
-        _render_chart(rows)
-        state, search = _slice_controls(rows)
-        shown = filter_rows(rows, state=state, search=search)
+        state, gap_low, gap_high = _slice_controls(rows)
+        shown = filter_rows(rows, state=state, gap_low=gap_low, gap_high=gap_high)
+        _render_chart(shown)
         _render_table(shown, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
         return
     if week == 2:
-        direction = _direction(view)
-        focus = _focus_rows(rows, limit=CHART_LIMIT)
-        summary = view.get("summary") or {}
-        if focus:
-            worst = focus[0]
-            good, bad = split_counts(worst.get("numerator"), worst.get("denominator"), direction)
-            st.write(carried_forward(
-                str(worst.get("entity_name") or "The widest gap"),
-                str(worst.get("state") or ""),
-                _rate_percent(worst),
-                round(float(worst["gap_pp"]), 1),
-                good,
-                bad,
-                int(summary.get("n_entities") or 0),
-                int(summary.get("n_with_rate") or 0),
-            ))
-            _render_chart(focus, direction=direction)
-            _render_count_table(focus, direction)
-        else:
-            st.caption("No place has a gap on this measure.")
+        _render_patient_week(view)
         return
     if week == 3:
-        direction = _direction(view)
-        gapped = [row for row in rows if row.get("gap_pp") is not None]
-        ranked = _ranked_by_poor_control(gapped, direction)
-        if gapped:
-            gap_leader = max(gapped, key=lambda row: float(row["gap_pp"]))
-            leader = ranked[0] if ranked else gap_leader
-            st.write(volume_insight(
-                str(gap_leader.get("entity_name") or ""),
-                str(leader.get("entity_name") or ""),
-                split_counts(leader.get("numerator"), leader.get("denominator"), direction)[1],
-                _rate_percent(leader),
-            ))
-            shown = ranked[:5] if ranked else _focus_rows(gapped)
-            _render_volume_chart(shown, direction)
-            _render_count_table(shown, direction)
-        if int(st.session_state.shown_week) >= 3:
-            review = table_records(widest_rows(rows, limit=CHART_LIMIT))
-            st.subheader("Work products")
-            st.write(work_products_sentence(len(review)))
-            st.download_button(
-                "Download the Excel review",
-                table_xlsx(
-                    review,
-                    title=view["definition"]["measure_label"],
-                    source_id=st.session_state.source_id,
-                    measure_id=st.session_state.measure_id,
-                ),
-                file_name="care_gap_review.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            )
-        title = view["definition"]["measure_label"]
-        _run_action("Add an Asana task", "asana", lambda: _add_asana(title))
-        _show_note("asana")
-        _render_open_links("asana")
-        _run_action("Add a Salesforce task", "salesforce", lambda: _add_salesforce(title))
-        _show_note("salesforce")
-        _render_open_links("salesforce")
-        if _has_open("salesforce"):
-            _run_action("Close the Salesforce task", "salesforce-close", _close_salesforce)
-            _show_note("salesforce-close")
-        _render_closed_links()
+        _render_attribute_week(view)
         return
-    direction = _direction(view)
-    focus = _focus_rows(rows)
-    if focus:
-        _render_chart(focus, direction=direction)
-        _render_count_table(focus, direction)
-    measure = str((view.get("definition") or {}).get("measure_label") or "")
-    st.download_button(
-        "Download the Tableau Public extract",
-        public_gap_extract(rows, measure=measure, direction=direction).encode(),
-        file_name="care_gap_tableau.csv",
-        mime="text/csv",
-    )
-    tableau = configured_tableau_url()
-    if tableau:
-        st.link_button("Open the Tableau Public chart", tableau)
-        embed = getattr(st, "iframe", None) or st.components.v1.iframe
-        embed(tableau_embed_url(tableau), height=520)
-    else:
-        st.write(tableau_unlinked_message())
+    if week == 4:
+        _render_tableau_week(view)
+        return
     _run_action("Resolve this visit", "resolve", _resolve)
     with st.container():
         _show_note("resolve")
@@ -1173,6 +1131,146 @@ def _render_week_body(week: int, view: dict) -> None:
             st.session_state.closed_summary = "No tasks from this visit were closed."
         _clear_banner()
         st.rerun()
+
+
+def _render_patient_week(view: dict) -> None:
+    rows = view["rows"]
+    direction = _direction(view)
+    gapped = [row for row in rows if row.get("gap_pp") is not None]
+    ranked = _ranked_by_poor_control(gapped, direction)
+    if ranked:
+        gap_leader = max(gapped, key=lambda row: float(row["gap_pp"]))
+        leader = ranked[0]
+        st.write(volume_insight(
+            str(gap_leader.get("entity_name") or ""),
+            str(leader.get("entity_name") or ""),
+            split_counts(leader.get("numerator"), leader.get("denominator"), direction)[1],
+            _rate_percent(leader),
+        ))
+        shown = ranked[:CHART_LIMIT]
+        _render_volume_chart(shown, direction)
+        _render_count_table(shown, direction)
+    else:
+        st.caption("No place has a patient count on this measure.")
+    summary = view.get("summary") or {}
+    national = summary.get("comparator")
+    severity = state_severity(
+        gapped,
+        direction=direction,
+        national=None if national is None else float(national),
+    )
+    st.subheader("Severity by state")
+    st.caption(
+        "Each state is a pooled rate against the national rate, with a Wilson interval and "
+        "shrinkage toward that national rate. The rank is Cohen's h on the shrunk rate. "
+        "This is not an ANOVA."
+    )
+    if severity:
+        frame = pd.DataFrame(severity)
+        frame["flags"] = frame["flags"].map(lambda flags: ", ".join(flags))
+        st.dataframe(frame, width="stretch", hide_index=True)
+        notes = [item for item in severity if item.get("flags")]
+        if notes:
+            st.write(
+                "Assumption notes: "
+                + "; ".join(f"{item['state']} ({', '.join(item['flags'])})" for item in notes)
+                + ". Small N, few centers, missing rates, and uneven center size change how much to trust a rank."
+            )
+    else:
+        st.write("Severity needs a national rate and at least one state with counts.")
+    st.caption(
+        "Ask the agent: which state has the worst care gap after accounting for how many patients it has?"
+    )
+    if int(st.session_state.shown_week) >= 2:
+        review = table_records(ranked[:CHART_LIMIT] if ranked else [])
+        st.subheader("Work products")
+        st.write(work_products_sentence(len(review)))
+        st.download_button(
+            "Download the Excel review",
+            table_xlsx(
+                review,
+                title=view["definition"]["measure_label"],
+                source_id=st.session_state.source_id,
+                measure_id=st.session_state.measure_id,
+            ),
+            file_name="care_gap_review.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    st.write("Salesforce is connected." if salesforce_ready() else "Salesforce is not connected, so no task was created.")
+    board = _asana_board_url()
+    if board:
+        st.link_button("Open the Asana board", board)
+    elif asana_ready():
+        st.write("Asana is connected, and the Care-gap work plan board is not there yet.")
+    title = view["definition"]["measure_label"]
+    _run_action("Add an Asana task", "asana", lambda: _add_asana(title))
+    _show_note("asana")
+    _render_open_links("asana")
+    _run_action("Add a Salesforce task", "salesforce", lambda: _add_salesforce(title))
+    _show_note("salesforce")
+    _render_open_links("salesforce")
+    if _has_open("salesforce"):
+        _run_action("Close the Salesforce task", "salesforce-close", _close_salesforce)
+        _show_note("salesforce-close")
+    _render_closed_links()
+
+
+def _render_attribute_week(view: dict) -> None:
+    rows = view["rows"]
+    state = str(st.session_state.get("slice_state") or "").strip().upper()
+    if state in {"", "ALL"}:
+        state = ""
+    st.write("These figures are associations. They are not causes.")
+    st.write(
+        "Rural or urban is the service-area population. "
+        "Location type is permanent, seasonal, or mobile, which is a different fact."
+    )
+    local = attribute_effects(rows, state=state)
+    national = attribute_effects(rows)
+    if not local and not national:
+        st.write("Center attributes are not loaded, so this page cannot rank them yet.")
+        return
+    if state:
+        st.subheader(f"Associations in {state}")
+        if local:
+            st.dataframe(pd.DataFrame(local), width="stretch", hide_index=True)
+        else:
+            st.write(f"{state} does not have enough centers with this attribute to rank an effect.")
+    st.subheader("Associations across states")
+    if national:
+        st.dataframe(pd.DataFrame(national), width="stretch", hide_index=True)
+    else:
+        st.write("There are not enough centers to rank a national association.")
+
+
+def _render_tableau_week(view: dict) -> None:
+    rows = view["rows"]
+    direction = _direction(view)
+    measure = str((view.get("definition") or {}).get("measure_label") or "")
+    comparator = (view.get("summary") or {}).get("comparator")
+    st.download_button(
+        "Download the Tableau Public extract",
+        public_walkthrough_extract(
+            rows,
+            measure=measure,
+            direction=direction,
+            comparator=None if comparator is None else float(comparator),
+        ).encode(),
+        file_name="care_gap_tableau.csv",
+        mime="text/csv",
+    )
+    st.write(
+        "Publish the CSV at Tableau Public. Give State the geographic role State/Province, "
+        "draw a filled map, and filter on gap issue, severity, payer, race, age, and rural or urban. "
+        "The build steps are in docs/samples/tableau/README.md."
+    )
+    tableau = configured_tableau_url()
+    if tableau:
+        st.link_button("Open the Tableau Public chart", tableau)
+        embed = getattr(st, "iframe", None) or st.components.v1.iframe
+        embed(tableau_embed_url(tableau), height=520)
+    else:
+        st.write(tableau_unlinked_message())
 
 
 def _mark_download(file_name: str) -> None:
@@ -1241,8 +1339,11 @@ def _render_finish() -> None:
         for item in st.session_state.opened
         if str(item.get("session_id") or "") == visit
     }
-    st.subheader("You finished the four weeks")
-    st.write("You looked at where care is worse than the national rate, then the five places furthest behind.")
+    st.subheader("You finished the five weeks")
+    st.write(
+        "You looked at the widest gaps, the patients in poor control, "
+        "the attributes tied to those gaps, and the Tableau extract."
+    )
     if created and not still_open:
         st.write("You opened a task for this visit and then closed it. The owner's list was left as it is.")
     elif created:
@@ -1379,8 +1480,8 @@ def _render_gloss(spec) -> None:
 def _render_week_one() -> None:
     """Week 1. The chart is on screen immediately. Show me reveals only the finding."""
     spec = WEEKS[0]
-    st.progress(1 / 4)
-    st.subheader("Week 1 of 4 — Find the gaps")
+    st.progress(1 / 5)
+    st.subheader("Week 1 of 5 — Find the gaps")
     if st.session_state.get("closeout_note"):
         st.info(str(st.session_state.closeout_note))
         _render_closed_links()
@@ -1401,16 +1502,16 @@ def _render_week_one() -> None:
             source_id=st.session_state.source_id,
             measure_id=st.session_state.measure_id,
         )
-        _render_chart(rows)
-        state, search = _slice_controls(rows)
-        shown_rows = filter_rows(rows, state=state, search=search)
+        state, gap_low, gap_high = _slice_controls(rows)
+        shown_rows = filter_rows(rows, state=state, gap_low=gap_low, gap_high=gap_high)
+        _render_chart(shown_rows)
         _render_table(shown_rows, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
-        _render_week1_talk(view, shown=shown, table_rows=shown_rows, state=state, search=search)
+        _render_week1_talk(view, shown=shown, table_rows=shown_rows, state=state, search="")
     if st.button(spec.show_label, type="primary", key="show-1", disabled=shown):
         if view is None:
             return
         with st.spinner("The agent is reading this week's counts."):
-            result = _week1_reply(view, revealed=True, table_rows=shown_rows, state=state, search=search)
+            result = _week1_reply(view, revealed=True, table_rows=shown_rows, state=state, search="")
         st.session_state.last_reply = {
             "week": 1,
             "user_text": "Show me",
@@ -1421,7 +1522,7 @@ def _render_week_one() -> None:
         st.rerun()
     if not shown:
         st.caption("Press Show me to see this week's finding.")
-    if st.button("Next: Diagnose", type="primary", key="week-next", disabled=not shown):
+    if st.button(spec.next_label, type="primary", key="week-next", disabled=not shown):
         _clear_banner()
         st.session_state.week = 2
         st.rerun()
@@ -1431,7 +1532,7 @@ def _render_weeks() -> None:
     if st.session_state.finished:
         _render_finish()
         return
-    week = min(max(int(st.session_state.week), 1), 4)
+    week = min(max(int(st.session_state.week), 1), 5)
     st.session_state.week = week
     if week == 1:
         _render_week_one()
@@ -1439,8 +1540,8 @@ def _render_weeks() -> None:
     if int(st.session_state.banner_week) not in (0, week):
         _clear_banner()
     spec = WEEKS[week - 1]
-    st.progress(week / 4)
-    st.subheader(f"Week {week} of 4 — {spec.title}")
+    st.progress(week / 5)
+    st.subheader(f"Week {week} of 5 — {spec.title}")
     st.write(spec.intro)
     _render_gloss(spec)
     if st.session_state.banner and int(st.session_state.banner_week) == week:
@@ -1454,7 +1555,7 @@ def _render_weeks() -> None:
         _render_week_body(week, view)
         _render_week1_talk(view, shown=shown, week=week)
     if view is not None and st.button(spec.show_label, type="primary", key=f"show-{week}", disabled=shown):
-        if week == 4:
+        if week == 5:
             _return_to_week_one()
             return
         with st.spinner("The agent is reading this week's counts."):
@@ -1485,7 +1586,7 @@ def main() -> None:
     _init_state()
     _banner()
     st.title("Care-gap walkthrough")
-    st.caption("Four weeks, from the public rates to the close-out. Python does the math.")
+    st.caption("Five weeks, from the public rates to the close-out.")
     _render_weeks()
 
 

@@ -37,8 +37,8 @@ def test_resolve_does_not_close_asana_when_salesforce_is_missing(monkeypatch, tm
         )
         st.session_state.visit_id = "abc123"
         app._init_state()
-        st.session_state.week = 4
-        st.session_state.shown_week = 4
+        st.session_state.week = 5
+        st.session_state.shown_week = 5
         if not st.session_state.opened:
             st.session_state.opened = [
                 {"system": "asana", "key": "T1", "name": "[v:abc123] Diabetes", "session_id": "abc123"},
@@ -87,8 +87,8 @@ def test_finish_replaces_week_four(monkeypatch, tmp_path):
         )
         st.session_state.visit_id = "abc123"
         app._init_state()
-        st.session_state.week = 4
-        st.session_state.shown_week = 4
+        st.session_state.week = 5
+        st.session_state.shown_week = 5
         st.session_state.created_systems = ["asana"]
         st.session_state.opened = []
         st.session_state.closed_summary = "Closed the Asana task you created. The owner's original list was left as it is."
@@ -100,8 +100,8 @@ def test_finish_replaces_week_four(monkeypatch, tmp_path):
     app = app.run()
     assert not app.exception
     shown = _visible(app)
-    assert "You finished the four weeks" in shown
-    assert "Week 4 of 4" not in shown
+    assert "You finished the five weeks" in shown
+    assert "Week 5 of 5" not in shown
     assert "Close the loop" not in shown
     assert "Closed the Asana task you created." not in shown
     assert "when connected" not in shown
@@ -133,15 +133,15 @@ def test_open_task_line_survives_back(monkeypatch, tmp_path):
             st.session_state.opened = [
                 {"system": "asana", "key": "T1", "name": "[v:abc123] Diabetes", "session_id": "abc123"},
             ]
-            st.session_state.week = 3
-            st.session_state.shown_week = 4
+            st.session_state.week = 2
+            st.session_state.shown_week = 2
         st.session_state.action_notes = {}
         app._render_weeks()
 
     app = AppTest.from_function(page, default_timeout=30).run()
     assert not app.exception
     assert "A task is open in Asana for this visit." in _visible(app)
-    next(item for item in app.button if item.label == "Next: Close out").click()
+    next(item for item in app.button if item.label == "Next: Compare attributes").click()
     app = app.run()
     next(item for item in app.button if item.label == "Back").click()
     app = app.run()
@@ -201,8 +201,8 @@ def test_download_does_not_announce_a_saved_copy(monkeypatch, tmp_path):
         )
         st.session_state.visit_id = "abc123"
         app._init_state()
-        st.session_state.week = 3
-        st.session_state.shown_week = 3
+        st.session_state.week = 2
+        st.session_state.shown_week = 2
         app._render_weeks()
 
     app = AppTest.from_function(page, default_timeout=30).run()
@@ -215,7 +215,7 @@ def test_download_does_not_announce_a_saved_copy(monkeypatch, tmp_path):
     assert not app.exception
     after = " ".join(str(item.value) for item in app.caption)
     assert "Started care_gap_review.xlsx." not in after
-    next(item for item in app.button if item.label == "Next: Close out").click()
+    next(item for item in app.button if item.label == "Next: Compare attributes").click()
     app = app.run()
     assert not app.exception
     cleared = " ".join(str(item.value) for item in app.caption)

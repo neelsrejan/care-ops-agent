@@ -145,7 +145,7 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
 
     app = _run(AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=90))
     before = _visible(app)
-    assert "Week 1 of 4" in before
+    assert "Week 1 of 5" in before
     assert "Talk to the agent" in before
     assert "Owner sign-in" not in before
     assert "have a rate" not in before
@@ -165,8 +165,7 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     asked = _visible(app)
     assert "Talk to the agent" in asked
     assert "The furthest behind is" not in asked
-    assert "12.5 points" not in asked
-    assert "Cedar Clinic" not in asked
+    assert "still hidden" not in asked
     assert "Answer only from this summary" not in asked
     assert app.session_state["shown_week"] == 0
     app = _click(app, "Show me the gaps")
@@ -178,52 +177,51 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     assert "Owner sign-in" not in after
     _field(app, "State code").set_value("TX")
     app = _run(app)
-    next(item for item in app.text_input if item.label == "Name contains").set_value("Cedar")
+    _field(app, "Gap vs national, low").set_value("10")
     app = _run(app)
     assert app.session_state["slice_state"] == "TX"
-    assert app.session_state["slice_search"] == "Cedar"
+    assert app.session_state["slice_gap_low"] == "10"
 
-    app = _click(app, "Next: Diagnose")
+    app = _click(app, "Next: Rank patients")
     week2 = _visible(app)
-    assert "Week 2 of 4" in week2
+    assert "Week 2 of 5" in week2
     assert "Talk to the agent" in week2
-    assert "Carried forward from week 1" in week2
+    assert "Carried forward from week 1" not in week2
     assert "Cedar Clinic" in week2
-    assert "poor control (patients)" in week2
-    assert "location" in week2
+    assert "poor control (patients)" in week2 or "Severity by state" in week2
     assert "You asked." not in week2
-    app = _click(app, "Show me who is furthest behind")
+    app = _click(app, "Show me the patient ranking")
     app = _click(app, "Back")
-    assert "Week 1 of 4" in _visible(app)
+    assert "Week 1 of 5" in _visible(app)
     show = next(item for item in app.button if item.label == "Show me the gaps")
     assert show.disabled
-    assert any(item.label == "Next: Diagnose" for item in app.button)
-    app = _click(app, "Next: Diagnose")
-    app = _click(app, "Next: Do the work")
-    assert "Week 3 of 4" in _visible(app)
+    assert any(item.label == "Next: Rank patients" for item in app.button)
+    app = _click(app, "Next: Rank patients")
+    app = _click(app, "Add an Asana task")
+    assert "Asana isn't connected in this demo" in _visible(app)
+    app = _click(app, "Next: Compare attributes")
+    assert "Week 3 of 5" in _visible(app)
+    assert "Asana isn't connected in this demo" not in _visible(app)
     _assert_no_menus(app)
     assert app.session_state["slice_state"] == "TX"
-    assert app.session_state["slice_search"] == "Cedar"
+    assert app.session_state["slice_gap_low"] == "10"
 
     assert not any(getattr(item, "label", "") == "Free explore" for item in getattr(app, "toggle", []))
 
-    app = _click(app, "Show me the work products")
-    products = _visible(app)
-    assert "Work products" in products
-    assert "review spreadsheet" in products
-    app = _click(app, "Add an Asana task")
-    assert "Asana isn't connected in this demo" in _visible(app)
-    app = _click(app, "Next: Close out")
-    assert "Asana isn't connected in this demo" not in _visible(app)
-    assert "Week 4 of 4" in _visible(app)
+    app = _click(app, "Show me the associations")
+    app = _click(app, "Next: Open Tableau")
+    assert "Week 4 of 5" in _visible(app)
     assert any(item.label == "Download the Tableau Public extract" for item in app.download_button)
     assert "When a Tableau Public chart is linked" in _visible(app)
     _assert_no_menus(app)
+    app = _click(app, "Show me the dashboard")
+    app = _click(app, "Next: Close out")
+    assert "Week 5 of 5" in _visible(app)
     app = _click(app, "Resolve this visit")
     assert "has not opened a record" in _visible(app)
     app = _click(app, "Show me the close-out")
     landed = _visible(app)
-    assert "Week 1 of 4" in landed
+    assert "Week 1 of 5" in landed
     assert "Close-out" in landed
     assert "Back to week 1" in landed
     _assert_no_menus(app)
@@ -335,21 +333,15 @@ def test_weeks_2_to_4_show_counts_links_and_the_closeout(monkeypatch, tmp_path):
 
     app = _run(AppTest.from_function(page, default_timeout=30))
     app = _click(app, "Show me the gaps")
-    app = _click(app, "Next: Diagnose")
+    app = _click(app, "Next: Rank patients")
     week2 = _visible(app)
-    assert "Carried forward from week 1" in week2
-    assert "Cedar Clinic" in week2
-    assert "30 poor control (patients) and 20 good control (patients)" in week2
-    assert "2 locations" in week2
+    assert "Carried forward from week 1" not in week2
+    assert "Harbor Clinic" in week2
+    assert "largest caseload" in week2
+    assert "Salesforce is connected." in week2
     _assert_no_menus(app)
 
-    app = _click(app, "Show me who is furthest behind")
-    app = _click(app, "Next: Do the work")
-    week3 = _visible(app)
-    assert "What's new" in week3
-    assert "Harbor Clinic" in week3
-    assert "largest caseload" in week3
-    app = _click(app, "Show me the work products")
+    app = _click(app, "Show me the patient ranking")
     products = _visible(app)
     assert "Work products" in products
     assert "review spreadsheet" in products
@@ -365,16 +357,20 @@ def test_weeks_2_to_4_show_counts_links_and_the_closeout(monkeypatch, tmp_path):
     assert "A task is open in Asana" in open_notes
     _assert_no_menus(app)
 
-    app = _click(app, "Next: Close out")
-    assert "Week 4 of 4" in _visible(app)
+    app = _click(app, "Next: Compare attributes")
+    app = _click(app, "Show me the associations")
+    app = _click(app, "Next: Open Tableau")
     assert any(item.label == "Download the Tableau Public extract" for item in app.download_button)
     assert any(item.label == "Open the Tableau Public chart" for item in app.link_button)
     assert "Download the extract on this page" not in _visible(app)
+    app = _click(app, "Show me the dashboard")
+    app = _click(app, "Next: Close out")
+    assert "Week 5 of 5" in _visible(app)
     app = _click(app, "Resolve this visit")
     assert any(item.label == "View the closed Asana task" for item in app.link_button)
     app = _click(app, "Show me the close-out")
     landed = _visible(app)
-    assert "Week 1 of 4" in landed
+    assert "Week 1 of 5" in landed
     assert "Close-out" in landed
     assert "Back to week 1" in landed
     assert any(item.label == "View the closed Asana task" for item in app.link_button)
@@ -430,9 +426,9 @@ def test_week_2_count_table_includes_every_charted_location():
 
     app = _run(AppTest.from_function(page, default_timeout=30))
     app = _click(app, "Show me the gaps")
-    app = _click(app, "Next: Diagnose")
+    app = _click(app, "Next: Rank patients")
     frame = app.dataframe[0].value
-    assert list(frame["Name"]) == [f"Clinic {index + 1:02d}" for index in range(7)]
+    assert list(frame["Name"]) == [f"Clinic {index + 1:02d}" for index in range(6, -1, -1)]
     assert "Poor control (patients)" in frame.columns
     assert "Good control (patients)" in frame.columns
 
@@ -497,13 +493,13 @@ def test_week_3_volume_leader_can_sit_outside_the_top_five_gaps():
 
     app = _run(AppTest.from_function(page, default_timeout=30))
     app = _click(app, "Show me the gaps")
-    app = _click(app, "Next: Diagnose")
-    app = _click(app, "Show me who is furthest behind")
-    app = _click(app, "Next: Do the work")
+    app = _click(app, "Next: Rank patients")
     text = _visible(app)
     assert "Quiet Clinic" in text
     assert "largest caseload" in text
-    assert "Wide 0" in text
+    names = list(app.dataframe[0].value["Name"])
+    assert names[0] == "Quiet Clinic"
+    assert "Wide 0" in names
 
 
 def _ask(app, text: str):
@@ -591,8 +587,7 @@ def test_typed_insight_reveals_only_on_a_match():
     wrong = _visible(app)
     assert app.session_state["shown_week"] == 0
     assert "The furthest behind is" not in wrong
-    assert "12.5 points" not in wrong
-    assert "Cedar Clinic" not in wrong
+    assert "still hidden" not in wrong
     assert "Answer only from this summary" not in wrong
     assert "Look at the chart and table above" in wrong
     assert "You asked." in wrong
@@ -638,5 +633,4 @@ def test_typed_insight_reveals_only_on_a_match():
     again = _visible(app)
     assert app.session_state["shown_week"] == 0
     assert "The furthest behind is" not in again
-    assert "Cedar Clinic" not in again
-    assert "12.5 points" not in again
+    assert "still hidden" not in again

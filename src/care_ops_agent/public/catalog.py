@@ -40,7 +40,7 @@ SOURCES = {
         "grain": "health center (BHCMIS ID), reporting year 2025",
         "notes": (
             "Numerators and denominators are the Table 6B and Table 7 health-center totals. "
-            "Python divides them. Table 7 has no center-total percent column, so "
+            "The page divides them. Table 7 has no center-total percent column, so "
             "published_percent is empty for blood pressure and diabetes and percent_status "
             "is unavailable. Mammography keeps the Table 6B published percent. "
             "Diabetes is poor glycemic status (>9% or missing), so a "
@@ -62,7 +62,7 @@ SOURCES = {
         "notes": (
             "Values are the percents CMS already published (C01 breast cancer screening, "
             "C12 diabetes care blood sugar controlled, C14 controlling high blood pressure). "
-            "Python computes the unweighted mean of contracts that reported a number and the "
+            "The page computes the unweighted mean of contracts that reported a number and the "
             "gap from that mean. It does not recompute the measure from claims. The file has "
             "no numerator, so there is no Wilson interval."
         ),
@@ -80,7 +80,7 @@ SOURCES = {
         "notes": (
             "Crude prevalence: diagnosed diabetes, blood-pressure medication among adults with "
             "high blood pressure, and mammography among women 50–74. These are model-based "
-            "BRFSS small-area estimates, not patient outcomes and not HEDIS. Python computes "
+            "BRFSS small-area estimates, not patient outcomes and not HEDIS. The page computes "
             "the adult-population-weighted mean and each county's gap. It does not recompute "
             "the CDC model. The bulk CSV export carried a sunset of 2026-12-22. The loader "
             "tries that URL, then the SODA CSV, then the pinned archive in data/published/."

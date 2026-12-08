@@ -32,7 +32,7 @@ WEEKS: tuple[Week, ...] = (
     Week(
         2,
         "Decide where to look",
-        "Week 1 ranked a long list. This week keeps the five places furthest behind "
+        "Week 1 ranked a long list. This week keeps up to 15 places furthest behind "
         "and names the one to open work on.",
         "Show me who is furthest behind",
         "Next: Do the work",

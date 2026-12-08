@@ -18,10 +18,13 @@ AGENT_SYSTEM = (
     "Do not claim one of those figures is missing. "
     "Do not list every place. Do not repeat the question. "
     "Use only names and numbers in the message. "
+    "good_control_patients, poor_control_patients, and total_patients are patient counts for that place. "
+    "locations_on_page counts places. It is not a national sample size. "
     "Do not invent a rate, a count, a year, or a place. "
     "If a bar is hidden, do not guess its name or its gap."
 )
 PARTIAL_FIGURE = "A figure that was not on the page was left out."
+CONNECTION_STATUS = "This answer uses the connection status for this visit."
 PROMPT_TOKEN_CAP = 1800
 _CHARS_PER_TOKEN = 3.5
 _log = logging.getLogger(__name__)
@@ -454,10 +457,15 @@ def _next_suggestion(context: dict[str, Any], *, revealed: bool) -> str:
 
 def _connection_answer() -> str:
     from care_ops_agent.act import asana_ready, salesforce_ready
+    from care_ops_agent.public.integrations import configured_tableau_url
 
     asana = "connected" if asana_ready() else "not connected"
     salesforce = "connected" if salesforce_ready() else "not connected"
-    return f"Asana is {asana}. Salesforce is {salesforce}."
+    tableau = "linked" if configured_tableau_url() else "not linked"
+    return (
+        f"Asana is {asana}. Salesforce is {salesforce}. "
+        f"A Tableau Public chart is {tableau}."
+    )
 
 
 def _owner_answer() -> str:
@@ -674,10 +682,28 @@ def estimate_tokens(text: str) -> int:
     return math.ceil(len(text) / _CHARS_PER_TOKEN) if text else 0
 
 
+def _patient_total(bar: dict[str, Any]) -> int | float | None:
+    denominator = bar.get("denominator")
+    if denominator is not None:
+        value = float(denominator)
+    else:
+        good, bad = bar.get("good_count"), bar.get("bad_count")
+        if good is None or bad is None:
+            return None
+        value = float(good) + float(bad)
+    return int(value) if value.is_integer() else value
+
+
 def _bar_cell(bar: dict[str, Any], *, with_counts: bool) -> str:
     cell = f"{bar['name']}|{bar['rate_percent']}|{bar['gap_pp']}"
     if with_counts and bar.get("bad_count") is not None:
-        cell += f"|on={bar['good_count']}|off={bar['bad_count']}"
+        cell += (
+            f"|good_control_patients={bar['good_count']}"
+            f"|poor_control_patients={bar['bad_count']}"
+        )
+        total = _patient_total(bar)
+        if total is not None:
+            cell += f"|total_patients={total}"
     return cell
 
 
@@ -704,8 +730,9 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
             "Look at the chart and table above.",
             f"Q: {asked_text}",
             (
-                f"national={context.get('national_percent')} "
-                f"n={context.get('n_entities')} with_rate={context.get('n_with_rate')} "
+                f"national_rate_percent={context.get('national_percent')} "
+                f"locations_on_page={context.get('n_entities')} "
+                f"locations_with_a_rate={context.get('n_with_rate')} "
                 f"year={context.get('reporting_year')}"
             ),
             f"bars_on_chart={chart.get('n_bars')} hidden={chart.get('hidden_bars')}",
@@ -764,7 +791,25 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
 
 
 def _sentences(text: str) -> list[str]:
-    return [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
+    """Split on sentence ends. A leading 1. or 2) stays with its line."""
+
+    def _hold(match: re.Match[str]) -> str:
+        mark = "\u0001" if match.group(4) == "." else "\u0002"
+        return f"{match.group(1)}{match.group(2)}{match.group(3)}{mark}"
+
+    protected = re.sub(r"(?m)(^|\n)(\s*)(\d{1,2})([.)])(?=\s)", _hold, text.strip())
+    parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+", protected) if part.strip()]
+    return [part.replace("\u0001", ".").replace("\u0002", ")") for part in parts]
+
+
+def _for_figure_check(sentence: str) -> str:
+    """List markers and week or step numbers are not data the page has to support."""
+    text = sentence.strip()
+    if re.fullmatch(r"\d{1,2}[.)]?", text):
+        return ""
+    text = re.sub(r"^\d{1,2}[.)]\s+", "", text)
+    text = re.sub(r"\b(?:weeks?|steps?|items?|parts?)\s+\d{1,2}\b", " ", text, flags=re.IGNORECASE)
+    return text.strip()
 
 
 _COUNT_TOPIC = re.compile(
@@ -883,11 +928,10 @@ def _kept_model_text(
     kept: list[str] = []
     invented_dropped = False
     for sentence in _sentences(text):
-        invented = (
-            not check_narrative(sentence, context).ok
-            or _adds_number_word(sentence, prompt)
-            or _misstates_named_bar(sentence, context)
-        )
+        checked = _for_figure_check(sentence)
+        invented = _adds_number_word(sentence, prompt) or _misstates_named_bar(checked or sentence, context)
+        if re.search(r"\d", checked):
+            invented = invented or not check_narrative(checked, context).ok
         hidden = (not revealed and _leaks_finding(sentence, facts)) or (hide_count and _leaks_hidden_count(sentence))
         denies = _denies_visible_data(sentence, context)
         if invented or hidden or denies:
@@ -962,6 +1006,8 @@ def agent_turn(
     names.extend(str(bar.get("name") or "") for bar in (context.get("chart") or {}).get("bars") or [])
     context["question_numbers"] = _figures_outside_names(asked, names)
     _attach_stats(context)
+    if week_number >= 3 and "not connected" in asked.lower():
+        return _grounded(_connection_answer(), context, reason=CONNECTION_STATUS)
     answer = _fallback_answer(asked, context, revealed=revealed)
     _system, payload, _size = build_model_prompt(asked, context)
     model = ask_model(_system, payload, context)
@@ -1010,6 +1056,8 @@ def agent_caption(result: dict[str, Any]) -> str:
         )
     if reason == PARTIAL_FIGURE:
         return "A figure that was not on the page was left out. The rest is the hosted model's answer."
+    if reason == CONNECTION_STATUS:
+        return CONNECTION_STATUS
     if reason == "The hosted model changed a number.":
         return "The hosted model changed a number, so this answer uses the figures on the page. Numbers checked against the source data."
     if reason.startswith("The hosted model was busy"):

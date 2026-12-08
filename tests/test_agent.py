@@ -1281,3 +1281,92 @@ def test_location_question_keeps_a_share_and_a_total(monkeypatch):
     assert "99" not in dropped["text"]
     assert "958" in dropped["text"]
     assert dropped["fallback_reason"] == PARTIAL_FIGURE
+
+
+def test_week_2_severity_reply_uses_the_page_context(monkeypatch):
+    """Cohen's h, the Wilson bounds, and a comma-grouped patient count are on the page."""
+    from care_ops_agent.public.analysis import state_severity
+    from care_ops_agent.ui.agent import PARTIAL_FIGURE
+
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    rows = [
+        {
+            "entity_name": "OMNI FAMILY HEALTH",
+            "state": "CA",
+            "gap_pp": 21.8,
+            "rate": 0.478,
+            "numerator": 6092,
+            "denominator": 12732,
+        },
+        {
+            "entity_name": "PALAU CENTER",
+            "state": "PW",
+            "gap_pp": 33.8,
+            "rate": 0.599,
+            "numerator": 582,
+            "denominator": 971,
+        },
+        {
+            "entity_name": "GUAM CENTER",
+            "state": "GU",
+            "gap_pp": 24.9,
+            "rate": 0.51,
+            "numerator": 393,
+            "denominator": 770,
+        },
+    ]
+    summary = {"n_entities": 3, "n_with_rate": 3, "n_worse": 3, "threshold_pp": 5, "comparator": 0.261}
+    facts = agent_facts(
+        2,
+        summary,
+        rows,
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    facts["direction"] = "lower_better"
+    ranked = state_severity(rows, direction="lower_better", national=summary["comparator"])
+    lead = ranked[0]
+    large = max(ranked, key=lambda item: item["patients"])
+    seen = {}
+    replies = {"text": ""}
+
+    def complete(api_key, model, system, user):
+        seen["user"] = user
+        return replies["text"]
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", complete)
+    question = "Which state has the most severe gap?"
+    replies["text"] = (
+        f"{lead['state']} has the most severe state-level gap, with one center. "
+        f"Cohen's h is {lead['effect']}. "
+        f"The Wilson interval is {lead['ci_low']} to {lead['ci_high']}. "
+        f"The shrunk rate is {lead['shrunk_percent']} percent "
+        f"and the state rate is {lead['rate_percent']} percent. "
+        f"{large['state']} has {large['patients']:,} patients. "
+        "The highest center-level gap is 21.8 for OMNI FAMILY HEALTH."
+    )
+    result = agent_turn(2, facts, question, revealed=True, rows=rows)
+    assert "state-level" in seen["user"]
+    assert "center-level" in seen["user"]
+    assert "A state rate is not a center gap." in seen["user"]
+    assert f"cohen_h={lead['effect']}" in seen["user"]
+    assert f"wilson_low={lead['ci_low']}" in seen["user"]
+    assert f"shrunk_percent={lead['shrunk_percent']}" in seen["user"]
+    assert "center_gap_points" in seen["user"]
+    assert result["fallback_reason"] != PARTIAL_FIGURE
+    assert "left out" not in agent_caption(result)
+    assert str(lead["effect"]) in result["text"]
+    assert str(lead["ci_low"]) in result["text"]
+    assert str(lead["shrunk_percent"]) in result["text"]
+    assert f"{large['patients']:,}" in result["text"]
+    assert "21.8" in result["text"]
+    assert "OMNI FAMILY HEALTH" in result["text"]
+
+    replies["text"] = (
+        f"{lead['state']} has Cohen's h {lead['effect']}. The other rate is 77.7 percent."
+    )
+    dropped = agent_turn(2, facts, question, revealed=True, rows=rows)
+    assert "77.7" not in dropped["text"]
+    assert str(lead["effect"]) in dropped["text"]
+    assert dropped["fallback_reason"] == PARTIAL_FIGURE

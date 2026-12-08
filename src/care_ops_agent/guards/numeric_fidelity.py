@@ -13,6 +13,8 @@ from typing import Any
 
 _NUMBER = re.compile(r"(?<![A-Za-z0-9._-])(\d+(?:\.\d+)?)")
 _DATE = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")
+_STATE_CODE = re.compile(r"^[A-Za-z]{2}$")
 
 
 @dataclass
@@ -71,18 +73,55 @@ def _atol(value: float) -> float:
     return 0.03
 
 
+def _group_thousands(text: str) -> str:
+    """15,914 is one count. A comma that is not a thousands separator stays."""
+    previous = None
+    grouped = text
+    while grouped != previous:
+        previous = grouped
+        grouped = _THOUSANDS.sub("", grouped)
+    return grouped
+
+
+def _mask_identifier(text: str, identifier: str) -> str:
+    """Drop an id before the scan. A two-letter state code is a whole word.
+
+    PW and GU are states. IL, CA, MN, and AS also sit inside health-center
+    names. Cutting those letters out of the name can split a count in two.
+    """
+    if _STATE_CODE.fullmatch(identifier):
+        return re.sub(
+            rf"(?<![A-Za-z0-9]){re.escape(identifier)}(?![A-Za-z0-9])",
+            " ",
+            text,
+        )
+    return text.replace(identifier, " ")
+
+
+def numbers_in_text(text: str) -> set[float]:
+    """Every number written in a prompt, after thousands separators are joined."""
+    found: set[float] = set()
+    for match in _NUMBER.finditer(_group_thousands(text)):
+        found.add(float(match.group(1)))
+    return found
+
+
+def matches_allowed(value: float, allowed: set[float]) -> bool:
+    return any(abs(value - candidate) <= _atol(value) for candidate in allowed)
+
+
 def check_narrative(text: str, facts: Any) -> FidelityResult:
     """Return ok=False when any remaining number is not near a fact."""
     identifiers: set[str] = set()
     _identifiers(facts, identifiers)
-    masked = _DATE.sub(" ", text)
+    masked = _group_thousands(_DATE.sub(" ", text))
     for identifier in sorted(identifiers, key=len, reverse=True):
-        masked = masked.replace(identifier, " ")
+        masked = _mask_identifier(masked, identifier)
     allowed = allowed_numbers(facts)
     unknown: list[float] = []
     for match in _NUMBER.finditer(masked):
         value = float(match.group(1))
-        if any(abs(value - candidate) <= _atol(value) for candidate in allowed):
+        if matches_allowed(value, allowed):
             continue
         unknown.append(value)
     return FidelityResult(ok=not unknown, unknown=unknown)

@@ -14,21 +14,30 @@ from typing import Any
 from care_ops_agent.config import Settings, load_settings
 from care_ops_agent.guards.numeric_fidelity import check_narrative
 
-_NUMBER_WORDS = frozenset({
-    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
-    "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty",
-    "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million",
-    "dozen",
-})
+_NUMBER_WORD_VALUE = {
+    "zero": 0.0, "one": 1.0, "two": 2.0, "three": 3.0, "four": 4.0, "five": 5.0,
+    "six": 6.0, "seven": 7.0, "eight": 8.0, "nine": 9.0, "ten": 10.0,
+    "eleven": 11.0, "twelve": 12.0, "thirteen": 13.0, "fourteen": 14.0, "fifteen": 15.0,
+    "sixteen": 16.0, "seventeen": 17.0, "eighteen": 18.0, "nineteen": 19.0,
+    "twenty": 20.0, "thirty": 30.0, "forty": 40.0, "fifty": 50.0,
+    "sixty": 60.0, "seventy": 70.0, "eighty": 80.0, "ninety": 90.0,
+    "hundred": 100.0, "thousand": 1000.0, "million": 1000000.0, "dozen": 12.0,
+}
+_NUMBER_WORDS = frozenset(_NUMBER_WORD_VALUE)
+
+
+def _number_words(text: str) -> set[str]:
+    return {word for word in re.findall(r"[A-Za-z]+", text.lower()) if word in _NUMBER_WORDS}
 
 
 def _adds_number_word(reply: str, draft: str) -> bool:
     """True when the reply spells a number the written draft did not already spell."""
-    def words(text: str) -> set[str]:
-        return {word for word in re.findall(r"[A-Za-z]+", text.lower()) if word in _NUMBER_WORDS}
+    return bool(_number_words(reply) - _number_words(draft))
 
-    return bool(words(reply) - words(draft))
+
+def spelled_number_values(text: str) -> set[float]:
+    """The integers named by words such as one or fifteen."""
+    return {_NUMBER_WORD_VALUE[word] for word in _number_words(text)}
 
 SYSTEM_PROMPT = (
     "You are a program-operations writer for a SIMULATED provider-network onboarding program. "

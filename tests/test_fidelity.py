@@ -19,3 +19,18 @@ def test_narrate_rules_only(monkeypatch):
     monkeypatch.setenv("LLM_BACKEND", "deterministic")
     out = narrate("Gap 12.5%.", {"gap": 0.125})
     assert out["backend"] == "deterministic" and out["fidelity"]["ok"]
+
+
+def test_thousands_separator_and_state_code_stay_one_figure():
+    """15,914 is the page count. IL inside FAMILY or beside digits is not a second figure."""
+    facts = {
+        "patients": 15914,
+        "state": "IL",
+        "name": "OMNI FAMILY HEALTH",
+        "gap": 21.8,
+        "n": 12,
+    }
+    assert check_narrative("IL has 15,914 patients.", facts).ok
+    assert check_narrative("OMNI FAMILY HEALTH has a gap of 21.8.", facts).ok
+    assert check_narrative("The code 12IL34 is not a patient count.", facts).ok
+    assert not check_narrative("The count is 99.", facts).ok

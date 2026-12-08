@@ -7,8 +7,13 @@ import math
 import re
 from typing import Any
 
-from care_ops_agent.guards.numeric_fidelity import FidelityResult, check_narrative
-from care_ops_agent.llm import _adds_number_word, ask_model
+from care_ops_agent.guards.numeric_fidelity import (
+    FidelityResult,
+    check_narrative,
+    matches_allowed,
+    numbers_in_text,
+)
+from care_ops_agent.llm import _adds_number_word, ask_model, spelled_number_values
 from care_ops_agent.public.walkthrough import CHART_LIMIT, split_counts
 
 AGENT_SYSTEM = (
@@ -117,6 +122,7 @@ def agent_facts(
         facts["open_tasks"] = int(open_tasks)
     if percent is not None:
         facts["national_percent"] = round(float(percent) * 100.0, 1)
+        facts["national_rate"] = float(percent)
     if worst is not None:
         facts["worst_name"] = str(worst.get("entity_name") or "")
         facts["worst_gap_pp"] = round(float(worst["gap_pp"]), 1)
@@ -634,8 +640,9 @@ def _week_two_answer(question: str, context: dict[str, Any]) -> str:
     if severity:
         lead = severity[0]
         parts.append(
-            f"The widest state effect is {lead['state']} at {lead['effect']} "
-            f"({lead['patients']} patients, rate {lead['rate_percent']} percent)."
+            f"The widest state-level effect is {lead['state']} at {lead['effect']} "
+            f"({lead['patients']} patients, state rate {lead['rate_percent']} percent). "
+            "That is a pooled state, not one health center's gap."
         )
         flagged = [f"{item['state']} ({', '.join(item['flags'])})" for item in severity if item.get("flags")]
         if flagged:
@@ -924,11 +931,24 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
             )
         elif chart.get("hidden_bars"):
             lines.append("A widest bar is hidden. Do not name it or its gap.")
-        for item in (context.get("severity") or [])[:10]:
-            flags = ",".join(item.get("flags") or []) or "none"
+        severity = list(context.get("severity") or [])
+        if severity:
             lines.append(
-                f"state {item['state']} effect={item['effect']} rate_percent={item['rate_percent']} "
-                f"patients={item['patients']} flags={flags}"
+                "State-level rows are pooled states. Center-level rows are single health centers. "
+                "A state rate is not a center gap."
+            )
+        national = context.get("national_percent")
+        for item in severity[:10]:
+            flags = ",".join(item.get("flags") or []) or "none"
+            state_gap = item.get("rate_percent")
+            if state_gap is not None and national is not None:
+                state_gap = round(float(state_gap) - float(national), 1)
+            lines.append(
+                f"state-level {item['state']} centers={item.get('centers')} "
+                f"patients={item['patients']} rate_percent={item['rate_percent']} "
+                f"shrunk_percent={item.get('shrunk_percent')} cohen_h={item['effect']} "
+                f"z_score={item.get('z_score')} wilson_low={item.get('ci_low')} "
+                f"wilson_high={item.get('ci_high')} state_gap_points={state_gap} flags={flags}"
             )
         for item in (context.get("associations") or [])[:5]:
             lines.append(
@@ -942,7 +962,12 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
             )
         if context.get("association_note"):
             lines.append(str(context["association_note"]))
-        lines.append("name|rate|gap: " + "; ".join(_bar_cell(bar, with_counts=with_counts) for bar in kept))
+        bar_label = (
+            "center-level name|center_rate_percent|center_gap_points: "
+            if severity
+            else "name|rate|gap: "
+        )
+        lines.append(bar_label + "; ".join(_bar_cell(bar, with_counts=with_counts) for bar in kept))
         return "\n".join(lines)
 
     kept = list(bars)
@@ -1046,10 +1071,27 @@ def _is_derived_figure(value: float, context: dict[str, Any]) -> bool:
     return any(_near_derived(value, true) for true in ratios)
 
 
-def _reply_figures(text: str, context: dict[str, Any]) -> FidelityResult:
+def _reply_figures(text: str, context: dict[str, Any], prompt: str = "") -> FidelityResult:
+    """A figure is allowed when it is on the page or in the prompt the model was given."""
     result = check_narrative(text, context)
-    unknown = [value for value in result.unknown if not _is_derived_figure(value, context)]
+    shown = numbers_in_text(prompt)
+    unknown = [
+        value
+        for value in result.unknown
+        if not _is_derived_figure(value, context) and not matches_allowed(value, shown)
+    ]
     return FidelityResult(ok=not unknown, unknown=unknown)
+
+
+def _spelled_numbers_on_page(sentence: str, context: dict[str, Any], prompt: str) -> bool:
+    """True when every spelled number is a count the page or the prompt already has."""
+    from care_ops_agent.guards.numeric_fidelity import allowed_numbers
+
+    values = spelled_number_values(sentence) - spelled_number_values(prompt)
+    if not values:
+        return True
+    allowed = allowed_numbers(context) | numbers_in_text(prompt)
+    return all(matches_allowed(value, allowed) for value in values)
 
 
 _COUNT_TOPIC = re.compile(
@@ -1169,9 +1211,11 @@ def _kept_model_text(
     invented_dropped = False
     for sentence in _sentences(text):
         checked = _for_figure_check(sentence)
-        invented = _adds_number_word(sentence, prompt) or _misstates_named_bar(checked or sentence, context)
+        invented = _misstates_named_bar(checked or sentence, context)
+        if _adds_number_word(sentence, prompt) and not _spelled_numbers_on_page(sentence, context, prompt):
+            invented = True
         if re.search(r"\d", checked):
-            invented = invented or not _reply_figures(checked, context).ok
+            invented = invented or not _reply_figures(checked, context, prompt).ok
         hidden = (not revealed and _leaks_finding(sentence, facts)) or (hide_count and _leaks_hidden_count(sentence))
         denies = _denies_visible_data(sentence, context)
         if invented or hidden or denies:
@@ -1233,11 +1277,13 @@ def agent_turn(
     if week_number == 2:
         from care_ops_agent.public.analysis import state_severity
 
-        national = facts.get("national_percent")
+        national = facts.get("national_rate")
+        if national is None and facts.get("national_percent") is not None:
+            national = float(facts["national_percent"]) / 100.0
         context["severity"] = state_severity(
             rows or [],
             direction=str(facts.get("direction") or "lower_better"),
-            national=None if national is None else float(national) / 100.0,
+            national=None if national is None else float(national),
         )
         context["workbook_rows"] = min(
             CHART_LIMIT,
@@ -1299,7 +1345,7 @@ def agent_turn(
         elif sentences and all(_denies_visible_data(sentence, context) for sentence in sentences):
             reason = "The hosted model skipped the figures on this page."
         return _grounded(answer, context, reason=reason)
-    checked = _reply_figures(kept, context)
+    checked = _reply_figures(kept, context, payload)
     return {
         "text": kept,
         "backend": "groq",

@@ -452,6 +452,103 @@ def _next_suggestion(context: dict[str, Any], *, revealed: bool) -> str:
     return f"Look next at the wider bars on the chart. {span}{hidden_note}".strip()
 
 
+def _connection_answer() -> str:
+    from care_ops_agent.act import asana_ready, salesforce_ready
+
+    asana = "connected" if asana_ready() else "not connected"
+    salesforce = "connected" if salesforce_ready() else "not connected"
+    return f"Asana is {asana}. Salesforce is {salesforce}."
+
+
+def _owner_answer() -> str:
+    return (
+        "The owner's records were not touched. "
+        "This visit only opens and closes its own tasks. "
+        "The owner's original list stays as it is."
+    )
+
+
+def _remember_answer(context: dict[str, Any], *, revealed: bool) -> str:
+    furthest = context.get("furthest") if revealed else None
+    if furthest and furthest.get("name"):
+        return (
+            f"Remember {furthest['name']} at {furthest['gap_pp']} points worse than the national rate. "
+            "The owner's original list stays as it is."
+        )
+    return "Remember the places on this page. The owner's original list stays as it is."
+
+
+def _patient_total(bar: dict[str, Any]) -> float | None:
+    if bar.get("denominator") is not None:
+        return float(bar["denominator"])
+    if bar.get("good_count") is None or bar.get("bad_count") is None:
+        return None
+    return float(bar["good_count"]) + float(bar["bad_count"])
+
+
+def _week_two_answer(question: str, context: dict[str, Any]) -> str:
+    """Totals and the patient counts behind each charted percentage."""
+    bars = list((context.get("chart") or {}).get("bars") or [])
+    parts = [
+        f"This file has {context.get('n_entities')} locations, "
+        f"and {context.get('n_with_rate')} have a rate."
+    ]
+    counts = []
+    for bar in bars:
+        if bar.get("good_count") is None or bar.get("rate_percent") is None:
+            continue
+        counts.append(
+            f"{bar['name']} is {bar['rate_percent']} percent, "
+            f"{bar['good_count']} good control (patients) and {bar['bad_count']} poor control (patients)"
+        )
+    if counts:
+        parts.append("Counts behind each percentage: " + "; ".join(counts) + ".")
+    if bars and bars[0].get("gap_pp") is not None:
+        top = bars[0]
+        parts.append(f"{top['name']} has the widest gap, {top['gap_pp']} points.")
+        asked = question.lower()
+        total = _patient_total(top)
+        if "real" in asked and "gap" in asked and total is not None and total < _SMALL_PATIENT_COUNT:
+            shown = int(total) if float(total).is_integer() else total
+            parts.append(
+                f"{top['name']} has only {shown} patients, so that percentage rests on a small count."
+            )
+    return " ".join(parts)
+
+
+def _later_week_answer(question: str, context: dict[str, Any], *, revealed: bool, week_number: int) -> str:
+    """Short answers for weeks 3 and 4. The chart there is not the week 1 gap chart."""
+    asked = question.lower()
+    if "not connected" in asked:
+        return _connection_answer()
+    if "owner" in asked and "record" in asked:
+        return _owner_answer()
+    if "remember" in asked:
+        return _remember_answer(context, revealed=revealed)
+    if "ready" in asked:
+        count = context.get("workbook_rows")
+        if count is None:
+            return "The review spreadsheet is the work list for this week."
+        gaps = "gap" if int(count) == 1 else "gaps"
+        return (
+            f"The review spreadsheet has the {count} widest {gaps}, "
+            "with the rate and the patient counts."
+        )
+    if "task" in asked:
+        if revealed and "open_tasks" in context:
+            count = context["open_tasks"]
+            if week_number == 4:
+                return f"Resolve closes {count} tasks from this visit. The owner's list stays as it is."
+            return f"{count} tasks from this visit are still open."
+        return "The task count stays hidden until Show me. The spreadsheet is the review list."
+    if week_number >= 4:
+        return "Resolve closes only this visit's tasks. The owner's list stays as it is."
+    return (
+        "This week ranks poor control (patients). "
+        "That is a different list from the percentage gaps. The spreadsheet is the review list."
+    )
+
+
 def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) -> str:
     """An answer from the figures when no hosted model is available."""
     asked = str(question or "").strip()
@@ -459,12 +556,23 @@ def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) 
     week_number = int(context.get("week") or 1)
     if "work product" in asked.lower():
         count = context.get("workbook_rows")
-        noun = context.get("noun") or "places"
+        if count is None:
+            return (
+                "The work products are on this page. The review spreadsheet lists the widest gaps, "
+                "with the rate and the patient counts. Asana and Salesforce tasks opened for this visit "
+                "are listed with that spreadsheet."
+            )
+        gaps = "gap" if int(count) == 1 else "gaps"
         return (
-            f"The work products are on this page. The review spreadsheet has {count} rows "
-            f"from the {noun} on the chart, with the rate and the patient counts. "
-            "Asana and Salesforce tasks opened for this visit are listed with that spreadsheet."
+            f"The work products are on this page. The review spreadsheet has the {count} widest {gaps}, "
+            "with the rate and the patient counts. Asana and Salesforce tasks opened for this visit "
+            "are listed with that spreadsheet."
         )
+    if week_number >= 3 and (
+        "not connected" in asked.lower() or ("owner" in asked.lower() and "record" in asked.lower())
+        or "remember" in asked.lower()
+    ):
+        return _later_week_answer(asked, context, revealed=revealed, week_number=week_number)
     if _is_next_question(asked) and week_number >= 3:
         if revealed and "open_tasks" in context:
             count = context["open_tasks"]
@@ -479,9 +587,13 @@ def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) 
                 "The close-out count stays hidden until Show me. "
                 "Resolve closes only this visit's tasks. The owner's list stays as it is."
             )
-        return "The task count stays hidden until Show me. The chart on this page is the review list."
+        return "The task count stays hidden until Show me. The spreadsheet is the review list."
     if _is_next_question(asked):
         return _next_suggestion(context, revealed=revealed)
+    if week_number == 2:
+        return _week_two_answer(asked, context)
+    if week_number >= 3:
+        return _later_week_answer(asked, context, revealed=revealed, week_number=week_number)
     parts: list[str] = []
     parts.append(
         f"The chart on the page has {chart['n_bars']} bars. "
@@ -579,7 +691,10 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
     bars = [bar for bar in chart.get("bars") or [] if bar.get("name")]
     asked = (question or "Show me the finding.").strip()
     if context.get("question_numbers") is None:
-        context["question_numbers"] = [float(item) for item in re.findall(r"\d+(?:\.\d+)?", asked)]
+        context["question_numbers"] = _figures_outside_names(
+            asked,
+            [str(bar.get("name") or "") for bar in bars],
+        )
     _attach_stats(context)
 
     def render(kept: list[dict[str, Any]], asked_text: str) -> str:
@@ -660,6 +775,24 @@ _DENIES_VISIBLE = re.compile(
     r"cannot show|can't show|can not show|not on the page|left out|nothing is there|isn't there|is not there",
     re.IGNORECASE,
 )
+_DENIES_PARAPHRASE = re.compile(
+    r"\bunavailable\b"
+    r"|(?:doesn't|does not|don't|do not|cannot|can't) (?:have|include|give|provide|show|say|see|find)"
+    r"|not (?:shown|provided|given|available|listed|included)"
+    r"|no (?:total|information|data|figures|counts)",
+    re.IGNORECASE,
+)
+_DENIAL_TOPIC = re.compile(
+    r"\b(totals?|locations|health centers?|patients|counts|on|off)\b",
+    re.IGNORECASE,
+)
+_PATIENT_FIGURES = (
+    (re.compile(r"(\d+(?:\.\d+)?)\s+patients?\s+on\b", re.IGNORECASE), "good_count"),
+    (re.compile(r"(\d+(?:\.\d+)?)\s+patients?\s+off\b", re.IGNORECASE), "bad_count"),
+    (re.compile(r"(\d+(?:\.\d+)?)\s+good control\b", re.IGNORECASE), "good_count"),
+    (re.compile(r"(\d+(?:\.\d+)?)\s+poor control\b", re.IGNORECASE), "bad_count"),
+)
+_SMALL_PATIENT_COUNT = 100
 
 
 def _leaks_hidden_count(text: str) -> bool:
@@ -675,16 +808,66 @@ def _leaks_hidden_count(text: str) -> bool:
 
 def _denies_visible_data(sentence: str, context: dict[str, Any]) -> bool:
     """True when a sentence says a figure that is on the page is missing."""
-    if _DENIES_VISIBLE.search(sentence) is None:
+    if _DENIES_VISIBLE.search(sentence) is not None:
+        hidden = int((context.get("chart") or {}).get("hidden_bars") or 0)
+        if hidden and not re.search(
+            r"\b(total|totals|location|locations|week|places|centers|counties|contracts|data)\b",
+            sentence,
+            re.IGNORECASE,
+        ):
+            return False
+        return True
+    if int(context.get("week") or 1) < 2:
         return False
-    hidden = int((context.get("chart") or {}).get("hidden_bars") or 0)
-    if hidden and not re.search(
-        r"\b(total|totals|location|locations|week|places|centers|counties|contracts|data)\b",
-        sentence,
-        re.IGNORECASE,
-    ):
+    return bool(_DENIES_PARAPHRASE.search(sentence) and _DENIAL_TOPIC.search(sentence))
+
+
+def _figures_outside_names(question: str, names: list[str]) -> list[float]:
+    """Digits in a bar name, such as Clinic 00, are not a gap claim."""
+    text = str(question or "")
+    for name in sorted({str(name).strip() for name in names if str(name).strip()}, key=len, reverse=True):
+        text = re.sub(re.escape(name), " ", text, flags=re.IGNORECASE)
+    return [float(item) for item in re.findall(r"\d+(?:\.\d+)?", text)]
+
+
+def _context_bars(context: dict[str, Any]) -> list[dict[str, Any]]:
+    bars: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    sources = list((context.get("chart") or {}).get("bars") or []) + list(context.get("table") or [])
+    for bar in sources:
+        name = str(bar.get("name") or "").strip()
+        key = name.casefold()
+        if len(name) < 2 or key in seen:
+            continue
+        seen.add(key)
+        bars.append(bar)
+    return bars
+
+
+def _misstates_named_bar(sentence: str, context: dict[str, Any]) -> bool:
+    """A patient figure named with a bar has to match that bar, not some other bar."""
+    spans: list[tuple[int, dict[str, Any]]] = []
+    lowered = sentence.casefold()
+    for bar in _context_bars(context):
+        name = str(bar.get("name") or "").strip()
+        start = lowered.find(name.casefold())
+        if start >= 0:
+            spans.append((start, bar))
+    if not spans:
         return False
-    return True
+    spans.sort(key=lambda item: item[0])
+    for pattern, field in _PATIENT_FIGURES:
+        for match in pattern.finditer(sentence):
+            earlier = [bar for start, bar in spans if start < match.start()]
+            bar = earlier[-1] if earlier else (spans[0][1] if len(spans) == 1 else None)
+            if bar is None:
+                continue
+            expected = bar.get(field)
+            if expected is None:
+                continue
+            if abs(float(match.group(1)) - float(expected)) > 0.05:
+                return True
+    return False
 
 
 def _kept_model_text(
@@ -700,7 +883,11 @@ def _kept_model_text(
     kept: list[str] = []
     invented_dropped = False
     for sentence in _sentences(text):
-        invented = not check_narrative(sentence, context).ok or _adds_number_word(sentence, prompt)
+        invented = (
+            not check_narrative(sentence, context).ok
+            or _adds_number_word(sentence, prompt)
+            or _misstates_named_bar(sentence, context)
+        )
         hidden = (not revealed and _leaks_finding(sentence, facts)) or (hide_count and _leaks_hidden_count(sentence))
         denies = _denies_visible_data(sentence, context)
         if invented or hidden or denies:
@@ -749,7 +936,7 @@ def agent_turn(
         table_rows=table_rows,
         state=state,
         search=search,
-        limit=5 if week_number >= 2 else CHART_LIMIT,
+        limit=5 if week_number >= 3 else CHART_LIMIT,
         hide_worst=hide_worst,
     )
     context["week"] = week_number
@@ -771,7 +958,9 @@ def agent_turn(
         answer = _fallback_answer("", context, revealed=revealed)
         return _grounded(answer, context, reason=LONG_QUESTION_NOTE)
     asked = raw.strip()
-    context["question_numbers"] = [float(item) for item in re.findall(r"\d+(?:\.\d+)?", asked)]
+    names = [str(row.get("entity_name") or "") for row in (rows or [])]
+    names.extend(str(bar.get("name") or "") for bar in (context.get("chart") or {}).get("bars") or [])
+    context["question_numbers"] = _figures_outside_names(asked, names)
     _attach_stats(context)
     answer = _fallback_answer(asked, context, revealed=revealed)
     _system, payload, _size = build_model_prompt(asked, context)

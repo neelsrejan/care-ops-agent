@@ -62,7 +62,7 @@ def carried_forward(
     where = f" in {state}" if str(state or "").strip() else ""
     counts = ""
     if good is not None and bad is not None:
-        counts = f", {bad} patients off the measure and {good} on it"
+        counts = f", {bad} poor control (patients) and {good} good control (patients)"
     place = "location" if int(locations) == 1 else "locations"
     rate_verb = "has" if int(with_rate) == 1 else "have"
     return (
@@ -87,20 +87,21 @@ def volume_insight(
     if gap_name == volume_name:
         return (
             f"What's new: {volume_name} is both the widest percentage gap and the largest number "
-            f"of patients off the measure, {volume_bad} patients at {volume_rate} percent. "
+            f"of poor control (patients), {volume_bad} at {volume_rate} percent. "
             "Week 1 ranked the percentage. This week ranks the people."
         )
     return (
         f"What's new: week 1 ranked {gap_name} first by percentage points. "
-        f"The most patients off the measure are at {volume_name}: {volume_bad} patients "
+        f"The most poor control (patients) are at {volume_name}: {volume_bad} "
         f"at {volume_rate} percent. The widest gap is not the largest caseload."
     )
 
 
 def work_products_sentence(row_count: int) -> str:
-    rows = "row" if int(row_count) == 1 else "rows"
+    count = int(row_count)
+    gaps = "gap" if count == 1 else "gaps"
     return (
-        f"Work products for this visit: the review spreadsheet has {row_count} {rows}, "
+        f"Work products for this visit: the review spreadsheet has the {count} widest {gaps}, "
         "with the rate and the patient counts. Asana and Salesforce tasks opened here "
         "are listed with that spreadsheet."
     )

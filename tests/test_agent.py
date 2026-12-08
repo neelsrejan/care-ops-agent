@@ -795,6 +795,199 @@ def test_groq_reply_keeps_the_numbers_or_falls_back(monkeypatch):
     assert "99" not in rejected["text"]
 
 
+def test_paraphrased_denials_drop_on_week_2_and_later(monkeypatch):
+    """A hosted model that says the on-page totals are missing loses that sentence."""
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    rows = [{
+        "entity_name": "Cedar Clinic",
+        "state": "TX",
+        "gap_pp": 12.5,
+        "rate": 0.4,
+        "numerator": 30,
+        "denominator": 50,
+    }]
+    summary = {"n_entities": 958, "n_with_rate": 900, "n_worse": 4, "threshold_pp": 5, "comparator": 0.261}
+    definition = {"source_label": "HRSA UDS health centers", "year": 2024}
+    facts = agent_facts(2, summary, rows, definition, open_tasks=0)
+    facts["direction"] = "lower_better"
+    denied = [
+        "The location total is unavailable.",
+        "I don't have the total number of locations.",
+        "The file does not include a total.",
+        "The page does not give the total number of locations.",
+        "The counts are not shown, so I cannot say.",
+    ]
+
+    def say(text):
+        def complete(api_key, model, system, user):
+            return text
+
+        return complete
+
+    for sentence in denied:
+        monkeypatch.setattr("care_ops_agent.llm._groq_complete", say(sentence))
+        answer = agent_turn(2, facts, "How many locations?", revealed=True, rows=rows)
+        assert sentence not in answer["text"]
+        assert "958" in answer["text"]
+        assert "900" in answer["text"]
+
+    week1 = agent_facts(1, summary, rows, definition, open_tasks=0)
+
+    def week1_denial(api_key, model, system, user):
+        return "The counts are not shown, so I cannot say."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", week1_denial)
+    kept = agent_turn(1, week1, "How many places have a rate?", revealed=False, rows=rows)
+    assert "not shown" in kept["text"]
+
+
+def test_named_bar_patient_count_must_match_that_bar(monkeypatch):
+    """120 patients on Clinic 03 is wrong when that bar has 119, even if another bar has 120."""
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    rows = [
+        {
+            "entity_name": "Clinic 03",
+            "state": "TX",
+            "gap_pp": 20.0,
+            "rate": 0.08,
+            "numerator": 10,
+            "denominator": 129,
+        },
+        {
+            "entity_name": "Clinic 04",
+            "state": "MA",
+            "gap_pp": 8.0,
+            "rate": 0.04,
+            "numerator": 5,
+            "denominator": 125,
+        },
+    ]
+    summary = {"n_entities": 2, "n_with_rate": 2, "n_worse": 2, "threshold_pp": 5, "comparator": 0.2}
+    definition = {"source_label": "HRSA UDS health centers", "year": 2024}
+    facts = agent_facts(2, summary, rows, definition, open_tasks=0)
+    facts["direction"] = "lower_better"
+
+    def wrong(api_key, model, system, user):
+        return "Clinic 03 has 120 patients on."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", wrong)
+    dropped = agent_turn(2, facts, "How many patients?", revealed=True, rows=rows)
+    assert "Clinic 03 has 120" not in dropped["text"]
+    assert "119" in dropped["text"]
+
+    def right(api_key, model, system, user):
+        return "Clinic 03 has 119 patients on."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", right)
+    kept = agent_turn(2, facts, "How many patients?", revealed=True, rows=rows)
+    assert "Clinic 03 has 119 patients on." in kept["text"]
+
+
+def test_bar_name_digits_are_not_treated_as_a_gap_claim():
+    rows = [
+        {"entity_name": "Clinic 00", "state": "TX", "gap_pp": 12.0, "rate": 0.4, "numerator": 10, "denominator": 40},
+        {"entity_name": "Clinic 01", "state": "MA", "gap_pp": 4.0, "rate": 0.3, "numerator": 5, "denominator": 20},
+    ]
+    facts = agent_facts(
+        1,
+        {"n_entities": 2, "n_with_rate": 2, "n_worse": 1, "threshold_pp": 5, "comparator": 0.2},
+        rows,
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    result = agent_turn(1, facts, "Clinic 00", rows=rows)
+    assert "0.0 points" not in result["text"]
+    assert "claim of about 0" not in result["text"].lower()
+
+
+def test_week_2_fallback_gives_totals_counts_and_a_small_denominator_caveat(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    rows = [
+        {
+            "entity_name": "Bristol Bay",
+            "state": "AK",
+            "gap_pp": 49.8,
+            "rate": 0.69,
+            "numerator": 20,
+            "denominator": 29,
+        },
+        {
+            "entity_name": "Harbor Clinic",
+            "state": "MA",
+            "gap_pp": 8.0,
+            "rate": 0.4,
+            "numerator": 200,
+            "denominator": 500,
+        },
+    ]
+    facts = agent_facts(
+        2,
+        {"n_entities": 958, "n_with_rate": 900, "n_worse": 40, "threshold_pp": 5, "comparator": 0.261},
+        rows,
+        {"source_label": "HRSA UDS health centers", "year": 2024},
+        open_tasks=0,
+    )
+    facts["direction"] = "lower_better"
+    answer = agent_turn(2, facts, "Is the widest gap a real gap?", revealed=True, rows=rows)
+    text = answer["text"]
+    assert "958" in text and "900" in text
+    assert "good control (patients)" in text and "poor control (patients)" in text
+    assert "only 29 patients" in text
+    assert "The chart on the page has" not in text
+
+
+def test_week_3_and_4_fallbacks_name_connections_and_skip_the_gap_chart(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("ASANA_BACKEND", raising=False)
+    monkeypatch.delenv("SALESFORCE_BACKEND", raising=False)
+    rows = [{
+        "entity_name": "Cedar Clinic",
+        "state": "TX",
+        "gap_pp": 12.5,
+        "rate": 0.4,
+        "numerator": 30,
+        "denominator": 50,
+    }]
+    facts = agent_facts(
+        3,
+        {"n_entities": 2, "n_with_rate": 2, "n_worse": 1, "threshold_pp": 5, "comparator": 0.2},
+        rows,
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    facts["direction"] = "lower_better"
+    disconnected = agent_turn(3, facts, "What is still not connected?", revealed=False, rows=rows)["text"]
+    assert "Asana is not connected." in disconnected
+    assert "Salesforce is not connected." in disconnected
+    assert "The chart on the page has" not in disconnected
+    assert "horizontal axis" not in disconnected
+
+    monkeypatch.setenv("ASANA_BACKEND", "live")
+    monkeypatch.setenv("ASANA_ACCESS_TOKEN", "tok")
+    monkeypatch.setenv("ASANA_WORKSPACE_GID", "ws")
+    mixed = agent_turn(3, facts, "What is still not connected?", revealed=False, rows=rows)["text"]
+    assert "Asana is connected." in mixed
+    assert "Salesforce is not connected." in mixed
+
+    facts4 = agent_facts(
+        4,
+        {"n_entities": 2, "n_with_rate": 2, "n_worse": 1, "threshold_pp": 5, "comparator": 0.2},
+        rows,
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=1,
+    )
+    facts4["direction"] = "lower_better"
+    owner = agent_turn(4, facts4, "Were the owner's records touched?", revealed=True, rows=rows)["text"]
+    assert "were not touched" in owner
+    assert "The chart on the page has" not in owner
+    remembered = agent_turn(4, facts4, "What should we remember?", revealed=True, rows=rows)["text"]
+    assert "owner's original list" in remembered
+    assert "0.0 points" not in remembered
+    assert "The chart on the page has" not in remembered
+
+
 def test_groq_error_does_not_repeat_the_key(monkeypatch):
     monkeypatch.setenv("LLM_BACKEND", "groq")
     monkeypatch.setenv("GROQ_API_KEY", "test-key-value")

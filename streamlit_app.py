@@ -448,8 +448,8 @@ def _render_chart(rows: list[dict], *, direction: str = "") -> None:
     ]
     if direction and "patients_off_measure" in frame.columns:
         tooltips.extend([
-            alt.Tooltip("patients_on_measure:Q", title="Patients on the measure"),
-            alt.Tooltip("patients_off_measure:Q", title="Patients off the measure"),
+            alt.Tooltip("patients_on_measure:Q", title="Good control (patients)"),
+            alt.Tooltip("patients_off_measure:Q", title="Poor control (patients)"),
         ])
     chart = (
         alt.Chart(frame)
@@ -482,8 +482,8 @@ def _count_records(rows: list[dict], direction: str) -> list[dict]:
             "Name": row.get("entity_name") or row.get("name") or "",
             "State": row.get("state") or "",
             "Rate (%)": _rate_percent(row),
-            "Patients on the measure": good,
-            "Patients off the measure": bad,
+            "Good control (patients)": good,
+            "Poor control (patients)": bad,
             "Gap (points)": None if gap is None else round(float(gap), 1),
         })
     return records
@@ -523,13 +523,13 @@ def _render_volume_chart(rows: list[dict], direction: str) -> None:
         alt.Chart(frame)
         .mark_bar(color="#0B3A5B")
         .encode(
-            x=alt.X("patients_off_measure:Q", title="Patients off the measure", axis=axis),
+            x=alt.X("patients_off_measure:Q", title="Poor control (patients)", axis=axis),
             y=alt.Y("label:N", sort="-x", title=None, axis=axis),
             tooltip=[
                 alt.Tooltip("name:N", title="Name"),
                 alt.Tooltip("rate_percent:N", title="Rate (%)"),
-                alt.Tooltip("patients_on_measure:Q", title="Patients on the measure"),
-                alt.Tooltip("patients_off_measure:Q", title="Patients off the measure"),
+                alt.Tooltip("patients_on_measure:Q", title="Good control (patients)"),
+                alt.Tooltip("patients_off_measure:Q", title="Poor control (patients)"),
                 alt.Tooltip("gap_pp:Q", title="Gap (points)"),
             ],
         )
@@ -537,7 +537,7 @@ def _render_volume_chart(rows: list[dict], direction: str) -> None:
     )
     st.altair_chart(chart, width="stretch")
     noun = "bar" if len(frame) == 1 else "bars"
-    st.caption(f"{len(frame)} {noun}. Length is how many patients are off the measure.")
+    st.caption(f"{len(frame)} {noun}. Length is poor control (patients).")
 
 
 def _render_table(rows: list[dict], *, source_id: str, measure_id: str) -> None:
@@ -1081,7 +1081,7 @@ def _render_week_body(week: int, view: dict) -> None:
         return
     if week == 2:
         direction = _direction(view)
-        focus = _focus_rows(rows)
+        focus = _focus_rows(rows, limit=CHART_LIMIT)
         summary = view.get("summary") or {}
         if focus:
             worst = focus[0]
@@ -1103,18 +1103,20 @@ def _render_week_body(week: int, view: dict) -> None:
         return
     if week == 3:
         direction = _direction(view)
-        focus = _focus_rows(rows)
-        if focus:
-            volume = _volume_row(focus, direction)
-            leader = volume or focus[0]
+        gapped = [row for row in rows if row.get("gap_pp") is not None]
+        ranked = _ranked_by_poor_control(gapped, direction)
+        if gapped:
+            gap_leader = max(gapped, key=lambda row: float(row["gap_pp"]))
+            leader = ranked[0] if ranked else gap_leader
             st.write(volume_insight(
-                str(focus[0].get("entity_name") or ""),
+                str(gap_leader.get("entity_name") or ""),
                 str(leader.get("entity_name") or ""),
                 split_counts(leader.get("numerator"), leader.get("denominator"), direction)[1],
                 _rate_percent(leader),
             ))
-            _render_volume_chart(focus, direction)
-            _render_count_table(focus, direction)
+            shown = ranked[:5] if ranked else _focus_rows(gapped)
+            _render_volume_chart(shown, direction)
+            _render_count_table(shown, direction)
         if int(st.session_state.shown_week) >= 3:
             review = table_records(widest_rows(rows, limit=CHART_LIMIT))
             st.subheader("Work products")
@@ -1157,7 +1159,8 @@ def _render_week_body(week: int, view: dict) -> None:
     tableau = configured_tableau_url()
     if tableau:
         st.link_button("Open the Tableau Public chart", tableau)
-        st.components.v1.iframe(tableau_embed_url(tableau), height=520)
+        embed = getattr(st, "iframe", None) or st.components.v1.iframe
+        embed(tableau_embed_url(tableau), height=520)
     else:
         st.write(tableau_unlinked_message())
     _run_action("Resolve this visit", "resolve", _resolve)
@@ -1191,17 +1194,18 @@ def _clear_banner() -> None:
     st.session_state.download_week = 0
 
 
-def _volume_row(rows: list[dict], direction: str) -> dict | None:
-    best: dict | None = None
-    best_bad: float | None = None
+def _ranked_by_poor_control(rows: list[dict], direction: str) -> list[dict]:
+    """Every row that has a gap and a patient count, widest caseload first."""
+    scored: list[tuple[float, dict]] = []
     for row in rows:
+        if row.get("gap_pp") is None:
+            continue
         _good, bad = split_counts(row.get("numerator"), row.get("denominator"), direction)
         if bad is None:
             continue
-        if best_bad is None or float(bad) > best_bad:
-            best = row
-            best_bad = float(bad)
-    return best
+        scored.append((float(bad), row))
+    scored.sort(key=lambda item: -item[0])
+    return [row for _bad, row in scored]
 
 
 def _return_to_week_one() -> None:

@@ -45,7 +45,7 @@ def public_gap_extract(rows: list[dict[str, Any]], *, measure: str, direction: s
         gap = "" if row.get("gap_pp") is None else f"{float(row['gap_pp']):.1f}"
         good, bad = split_counts(row.get("numerator"), row.get("denominator"), direction)
         denominator = row.get("denominator")
-        den = "" if denominator is None else str(denominator)
+        den = "" if denominator is None else str(int(float(denominator)))
         name = str(row.get("entity_name") or row.get("name") or "").replace('"', "'")
         state = str(row.get("state") or "").replace('"', "'")
         measure_name = str(measure or "").replace('"', "'")

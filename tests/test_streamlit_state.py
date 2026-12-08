@@ -189,7 +189,7 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     assert "Talk to the agent" in week2
     assert "Carried forward from week 1" in week2
     assert "Cedar Clinic" in week2
-    assert "patients off the measure" in week2
+    assert "poor control (patients)" in week2
     assert "location" in week2
     assert "You asked." not in week2
     app = _click(app, "Show me who is furthest behind")
@@ -339,7 +339,7 @@ def test_weeks_2_to_4_show_counts_links_and_the_closeout(monkeypatch, tmp_path):
     week2 = _visible(app)
     assert "Carried forward from week 1" in week2
     assert "Cedar Clinic" in week2
-    assert "30 patients off the measure and 20 on it" in week2
+    assert "30 poor control (patients) and 20 good control (patients)" in week2
     assert "2 locations" in week2
     _assert_no_menus(app)
 
@@ -379,6 +379,131 @@ def test_weeks_2_to_4_show_counts_links_and_the_closeout(monkeypatch, tmp_path):
     assert "Back to week 1" in landed
     assert any(item.label == "View the closed Asana task" for item in app.link_button)
     _assert_no_menus(app)
+
+
+def test_week_2_count_table_includes_every_charted_location():
+    """Raw N covers the same locations as the week 1 chart, not only the first five."""
+    from streamlit.testing.v1 import AppTest
+
+    def page() -> None:
+        import streamlit as st
+        import streamlit_app as app
+
+        rows = []
+        for index in range(7):
+            rows.append({
+                "entity_name": f"Clinic {index + 1:02d}",
+                "entity_id": str(index),
+                "state": "TX",
+                "gap_pp": 30.0 - index,
+                "rate": 0.4,
+                "numerator": 10 + index,
+                "denominator": 40,
+                "worse": True,
+                "status": "",
+            })
+        view = {
+            "direction": "lower_better",
+            "note": {"text": "Numeric note.", "fidelity": {"ok": True}, "backend": "deterministic"},
+            "rows": rows,
+            "summary": {
+                "n_entities": 7,
+                "n_with_rate": 7,
+                "n_worse": 7,
+                "threshold_pp": 5,
+                "comparator": 0.3,
+                "pooled_numerator": 91,
+                "pooled_denominator": 280,
+                "direction": "lower_better",
+            },
+            "definition": {
+                "measure_label": "Diabetes poor control",
+                "source_label": "HRSA UDS health centers",
+                "year": 2025,
+            },
+            "source": {},
+        }
+        app._load_view = lambda: (view, None)
+        st.session_state.visit_id = "visit"
+        app._init_state()
+        app._render_weeks()
+
+    app = _run(AppTest.from_function(page, default_timeout=30))
+    app = _click(app, "Show me the gaps")
+    app = _click(app, "Next: Diagnose")
+    frame = app.dataframe[0].value
+    assert list(frame["Name"]) == [f"Clinic {index + 1:02d}" for index in range(7)]
+    assert "Poor control (patients)" in frame.columns
+    assert "Good control (patients)" in frame.columns
+
+
+def test_week_3_volume_leader_can_sit_outside_the_top_five_gaps():
+    """The largest poor-control caseload is chosen from every row, not the five widest gaps."""
+    from streamlit.testing.v1 import AppTest
+
+    def page() -> None:
+        import streamlit as st
+        import streamlit_app as app
+
+        rows = []
+        for index in range(5):
+            rows.append({
+                "entity_name": f"Wide {index}",
+                "entity_id": str(index),
+                "state": "TX",
+                "gap_pp": 40.0 - index,
+                "rate": 0.5,
+                "numerator": 10,
+                "denominator": 40,
+                "worse": True,
+                "status": "",
+            })
+        rows.append({
+            "entity_name": "Quiet Clinic",
+            "entity_id": "q",
+            "state": "MA",
+            "gap_pp": 1.0,
+            "rate": 0.8,
+            "numerator": 400,
+            "denominator": 500,
+            "worse": True,
+            "status": "",
+        })
+        view = {
+            "direction": "lower_better",
+            "note": {"text": "Numeric note.", "fidelity": {"ok": True}, "backend": "deterministic"},
+            "rows": rows,
+            "summary": {
+                "n_entities": 6,
+                "n_with_rate": 6,
+                "n_worse": 5,
+                "threshold_pp": 5,
+                "comparator": 0.3,
+                "pooled_numerator": 450,
+                "pooled_denominator": 700,
+                "direction": "lower_better",
+            },
+            "definition": {
+                "measure_label": "Diabetes poor control",
+                "source_label": "HRSA UDS health centers",
+                "year": 2025,
+            },
+            "source": {},
+        }
+        app._load_view = lambda: (view, None)
+        st.session_state.visit_id = "visit"
+        app._init_state()
+        app._render_weeks()
+
+    app = _run(AppTest.from_function(page, default_timeout=30))
+    app = _click(app, "Show me the gaps")
+    app = _click(app, "Next: Diagnose")
+    app = _click(app, "Show me who is furthest behind")
+    app = _click(app, "Next: Do the work")
+    text = _visible(app)
+    assert "Quiet Clinic" in text
+    assert "largest caseload" in text
+    assert "Wide 0" in text
 
 
 def _ask(app, text: str):

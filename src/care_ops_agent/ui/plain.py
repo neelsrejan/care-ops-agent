@@ -86,13 +86,13 @@ def volume_insight(
         )
     if gap_name == volume_name:
         return (
-            f"What's new: {volume_name} is both the widest percentage gap and the largest number "
-            f"of poor control (patients), {volume_bad} at {volume_rate} percent. "
+            f"What's new: {volume_name} is both the widest percentage gap and the place "
+            f"with the most patients in poor control, {volume_bad} patients at {volume_rate} percent. "
             "Week 1 ranked the percentage. This week ranks the people."
         )
     return (
         f"What's new: week 1 ranked {gap_name} first by percentage points. "
-        f"The most poor control (patients) are at {volume_name}: {volume_bad} "
+        f"The most patients in poor control are at {volume_name}: {volume_bad} patients "
         f"at {volume_rate} percent. The widest gap is not the largest caseload."
     )
 

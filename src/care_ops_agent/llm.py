@@ -95,14 +95,51 @@ def _groq_body(model: str, system: str, user: str) -> dict[str, Any]:
     return body
 
 
+_RATE_LIMIT_TRIES = 3
+_RATE_LIMIT_WAIT_CAP = 8.0
+
+
+def _retry_after_seconds(exc: BaseException) -> float | None:
+    """Seconds from a Retry-After header, capped so one reply cannot wait for minutes."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("Retry-After")
+    if not raw:
+        return None
+    text = str(raw).strip()
+    try:
+        return max(0.0, min(float(text), _RATE_LIMIT_WAIT_CAP))
+    except ValueError:
+        from datetime import datetime, timezone
+        from email.utils import parsedate_to_datetime
+
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0.0, min((when - datetime.now(timezone.utc)).total_seconds(), _RATE_LIMIT_WAIT_CAP))
+
+
 def _groq_complete(api_key: str, model: str, system: str, user: str) -> str:
-    """One Groq chat call. The key is sent only as a header and is not returned."""
+    """One Groq chat call. The key is sent only as a header and is not returned.
+
+    HTTP 429 is retried up to three times. Retry-After sets the wait when the
+    response includes it. Other transient failures get one retry.
+    """
+    import time
+
     import httpx
 
     from care_ops_agent.config import GROQ_CHAT_URL
 
     last: BaseException | None = None
-    for attempt in range(2):
+    rate_waits = 0
+    retried_transient = False
+    while True:
         try:
             response = httpx.post(
                 GROQ_CHAT_URL,
@@ -119,13 +156,21 @@ def _groq_complete(api_key: str, model: str, system: str, user: str) -> str:
         except Exception as exc:
             last = exc
             kind = _failure_kind(exc)
-            if attempt == 0 and kind in {
+            if kind == "HTTP 429" and rate_waits < _RATE_LIMIT_TRIES - 1:
+                rate_waits += 1
+                delay = _retry_after_seconds(exc)
+                if delay is None:
+                    delay = min(_RATE_LIMIT_WAIT_CAP, 0.5 * (2 ** (rate_waits - 1)))
+                time.sleep(delay)
+                continue
+            if not retried_transient and kind in {
                 "TimeoutException",
                 "HTTP 500",
                 "HTTP 502",
                 "HTTP 503",
                 "empty reply",
             }:
+                retried_transient = True
                 continue
             raise GroqCallError(kind) from None
     raise GroqCallError(_failure_kind(last or RuntimeError("empty reply")))

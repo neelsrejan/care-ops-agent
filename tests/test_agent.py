@@ -961,6 +961,8 @@ def test_week_3_and_4_fallbacks_name_connections_and_skip_the_gap_chart(monkeypa
     disconnected = agent_turn(3, facts, "What is still not connected?", revealed=False, rows=rows)["text"]
     assert "Asana is not connected." in disconnected
     assert "Salesforce is not connected." in disconnected
+    assert "A Tableau Public chart is not linked." in disconnected
+    assert "TABLEAU_PUBLIC_URL" not in disconnected
     assert "The chart on the page has" not in disconnected
     assert "horizontal axis" not in disconnected
 
@@ -970,6 +972,14 @@ def test_week_3_and_4_fallbacks_name_connections_and_skip_the_gap_chart(monkeypa
     mixed = agent_turn(3, facts, "What is still not connected?", revealed=False, rows=rows)["text"]
     assert "Asana is connected." in mixed
     assert "Salesforce is not connected." in mixed
+    assert "A Tableau Public chart is not linked." in mixed
+
+    monkeypatch.setenv("TABLEAU_PUBLIC_URL", "https://public.tableau.com/views/RegionalSampleWorkbook/Storms")
+    linked = agent_turn(3, facts, "What is still not connected?", revealed=False, rows=rows)["text"]
+    assert "Asana is connected." in linked
+    assert "Salesforce is not connected." in linked
+    assert "A Tableau Public chart is linked." in linked
+    assert "TABLEAU_PUBLIC_URL" not in linked
 
     facts4 = agent_facts(
         4,
@@ -998,4 +1008,174 @@ def test_groq_error_does_not_repeat_the_key(monkeypatch):
     monkeypatch.setattr("care_ops_agent.llm._groq_complete", boom)
     result = narrate("The national rate is 20.0 percent.", {"national_percent": 20.0})
     assert result["backend"] == "deterministic"
+    assert "test-key-value" not in str(result)
+
+
+def test_prompt_labels_patient_counts_and_location_totals():
+    rows = [{
+        "entity_name": "Cedar Clinic",
+        "state": "TX",
+        "gap_pp": 12.5,
+        "rate": 0.4,
+        "numerator": 30,
+        "denominator": 50,
+    }]
+    facts = agent_facts(
+        2,
+        {"n_entities": 958, "n_with_rate": 900, "n_worse": 1, "threshold_pp": 5, "comparator": 0.2},
+        rows,
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    facts["direction"] = "lower_better"
+    context = page_context(facts, rows, revealed=True, table_rows=rows)
+    context["week"] = 2
+    _system, user, size = build_model_prompt("What should we look at next?", context)
+    assert "good_control_patients=20" in user
+    assert "poor_control_patients=30" in user
+    assert "total_patients=50" in user
+    assert "|on=" not in user and "|off=" not in user
+    assert "n=958" not in user and "national=958" not in user
+    assert "locations_on_page=958" in user
+    assert "national_rate_percent=" in user
+    assert size <= PROMPT_TOKEN_CAP
+
+
+def test_list_markers_are_not_treated_as_left_out_figures(monkeypatch):
+    from care_ops_agent.ui.agent import PARTIAL_FIGURE
+
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    rows = [{"entity_name": "Cedar Clinic", "state": "TX", "gap_pp": 12.5, "rate": 0.4}]
+    facts = _facts()
+    replies = {"text": ""}
+
+    def complete(api_key, model, system, user):
+        return replies["text"]
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", complete)
+    replies["text"] = (
+        "1. Cedar Clinic is at 40.0 percent. 2. The national rate is 20.0 percent. "
+        "Week 2 keeps that comparison."
+    )
+    listed = agent_turn(1, facts, "What should we look at next?", rows=rows)
+    assert "40.0" in listed["text"]
+    assert "20.0" in listed["text"]
+    assert listed["fallback_reason"] != PARTIAL_FIGURE
+    assert "left out" not in agent_caption(listed)
+
+    replies["text"] = "1. Cedar Clinic is at 40.0 percent. The other rate is 99 percent."
+    dropped = agent_turn(1, facts, "What should we look at next?", rows=rows)
+    assert "99" not in dropped["text"]
+    assert "40.0" in dropped["text"]
+    assert dropped["fallback_reason"] == PARTIAL_FIGURE
+
+    replies["text"] = "The gap is 99. The next line names Cedar Clinic at 40.0 percent."
+    real_figure = agent_turn(1, facts, "What should we look at next?", rows=rows)
+    assert "99" not in real_figure["text"]
+    assert "40.0" in real_figure["text"]
+    assert real_figure["fallback_reason"] == PARTIAL_FIGURE
+
+
+def test_connection_answer_uses_live_status_when_the_model_is_on(monkeypatch):
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    monkeypatch.delenv("ASANA_BACKEND", raising=False)
+    monkeypatch.delenv("SALESFORCE_BACKEND", raising=False)
+    monkeypatch.delenv("TABLEAU_PUBLIC_URL", raising=False)
+    monkeypatch.setenv("ASANA_BACKEND", "live")
+    monkeypatch.setenv("ASANA_ACCESS_TOKEN", "tok")
+    monkeypatch.setenv("ASANA_WORKSPACE_GID", "ws")
+    calls = {"n": 0}
+
+    def complete(api_key, model, system, user):
+        calls["n"] += 1
+        return "Nothing is connected."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", complete)
+    rows = [{"entity_name": "Cedar Clinic", "state": "TX", "gap_pp": 12.5, "rate": 0.4}]
+    facts = agent_facts(
+        3,
+        {"n_entities": 2, "n_with_rate": 2, "n_worse": 1, "threshold_pp": 5, "comparator": 0.2},
+        rows,
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    result = agent_turn(3, facts, "What is still not connected?", revealed=True, rows=rows)
+    assert calls["n"] == 0
+    assert "Asana is connected." in result["text"]
+    assert "Salesforce is not connected." in result["text"]
+    assert "A Tableau Public chart is not linked." in result["text"]
+    assert "Nothing is connected" not in result["text"]
+    assert "TABLEAU_PUBLIC_URL" not in result["text"]
+
+
+def test_week_2_intro_counts_charted_places_and_volume_line_is_grammatical():
+    from care_ops_agent.ui.plain import volume_insight
+    from care_ops_agent.ui.weeks import WEEKS
+
+    intro = WEEKS[1].intro
+    assert "five places" not in intro
+    assert "15 places" in intro
+    different = volume_insight("Wide Clinic", "Quiet Clinic", 12, "30.0")
+    assert "The most patients in poor control are at Quiet Clinic: 12 patients at 30.0 percent." in different
+    assert "largest caseload" in different
+    assert "most poor control" not in different
+    same = volume_insight("Quiet Clinic", "Quiet Clinic", 12, "30.0")
+    assert "the most patients in poor control, 12 patients at 30.0 percent." in same
+    assert "most poor control" not in same
+
+
+def test_http_429_retries_with_backoff_then_answers(monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda seconds: sleeps.append(seconds))
+    calls = {"n": 0}
+
+    def post(url, headers=None, json=None, timeout=None):
+        calls["n"] += 1
+        request = httpx.Request("POST", url)
+        if calls["n"] < 3:
+            response = httpx.Response(429, headers={"Retry-After": "2"}, request=request)
+            raise httpx.HTTPStatusError("429", request=request, response=response)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Cedar Clinic is at 40.0 percent."}}]},
+            request=request,
+        )
+
+    monkeypatch.setattr("httpx.post", post)
+    rows = [{"entity_name": "Cedar Clinic", "state": "TX", "gap_pp": 12.5, "rate": 0.4}]
+    result = agent_turn(1, _facts(), "What should we look at next?", rows=rows)
+    assert calls["n"] == 3
+    assert sleeps == [2.0, 2.0]
+    assert "40.0" in result["text"]
+    assert result["fallback_reason"] != "The hosted model was busy (rate limit)."
+    assert "test-key-value" not in str(result)
+
+
+def test_http_429_falls_back_after_three_tries(monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda seconds: sleeps.append(seconds))
+    calls = {"n": 0}
+
+    def post(url, headers=None, json=None, timeout=None):
+        calls["n"] += 1
+        request = httpx.Request("POST", url)
+        response = httpx.Response(429, request=request)
+        raise httpx.HTTPStatusError("429", request=request, response=response)
+
+    monkeypatch.setattr("httpx.post", post)
+    result = agent_turn(1, _facts(), "What should we look at next?")
+    assert calls["n"] == 3
+    assert sleeps == [0.5, 1.0]
+    assert result["fallback_reason"] == "The hosted model was busy (rate limit)."
+    assert agent_caption(result) == "The hosted model was busy (rate limit); this answer uses the page figures."
     assert "test-key-value" not in str(result)

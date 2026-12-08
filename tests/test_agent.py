@@ -631,6 +631,95 @@ def test_later_weeks_hide_the_count_until_show_me(monkeypatch):
     print(f"week4_shown_prompt_tokens={seen['w4_size']}")
 
 
+def test_hidden_gap_paraphrases_and_closeout_counts_are_dropped(monkeypatch):
+    """A hidden gap number is dropped unless it is the national rate.
+
+    A task or close-out count is dropped in any wording. The same digit used
+    as points stays.
+    """
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    rows = _official_fifteen()
+    ranked = sorted(rows, key=lambda row: -row["gap_pp"])
+    summary = {"n_entities": 958, "n_with_rate": 900, "n_worse": 40, "threshold_pp": 5, "comparator": 0.261}
+    definition = {"source_label": "HRSA UDS health centers", "year": 2024}
+    facts = agent_facts(1, summary, ranked, definition, open_tasks=0)
+
+    def bare_gap(api_key, model, system, user):
+        return "The widest bar is 49.8. Look next at the wider bars."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", bare_gap)
+    echoed = agent_turn(1, facts, "Is the top bar 49.8?", revealed=False, rows=rows)
+    assert "49.8" not in echoed["text"]
+    assert "wider bars" in echoed["text"]
+
+    def national(api_key, model, system, user):
+        return "The national rate is 26.1 percent. The widest bar is 49.8."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", national)
+    kept_rate = agent_turn(1, facts, "What is the national rate?", revealed=False, rows=rows)
+    assert "26.1" in kept_rate["text"]
+    assert "49.8" not in kept_rate["text"]
+
+    facts4 = agent_facts(4, summary, ranked, definition, open_tasks=4)
+
+    def open_zero(api_key, model, system, user):
+        return "There are 0 still open from this visit. The spreadsheet is the review list."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", open_zero)
+    quiet = agent_turn(3, facts4, "Should we open a task?", revealed=False, rows=rows)
+    assert "0 still open" not in quiet["text"]
+    assert "review list" in quiet["text"]
+
+    def paraphrase(api_key, model, system, user):
+        return "The close-out is 4. It resolves 4. The owner's list stays as it is."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", paraphrase)
+    paraphrased = agent_turn(4, facts4, "Are 4 places worse?", revealed=False, rows=rows)
+    assert "close-out is 4" not in paraphrased["text"]
+    assert "resolves 4" not in paraphrased["text"]
+    assert "owner's list" in paraphrased["text"]
+
+    def mixed_gap(api_key, model, system, user):
+        return (
+            "Resolve closes 4 tasks from this visit. "
+            "A task at 4 points would be outside the visible gaps."
+        )
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", mixed_gap)
+    mixed = agent_turn(4, facts4, "Are 4 places worse?", revealed=False, rows=rows)
+    assert "4 tasks" not in mixed["text"]
+    assert "4 points" in mixed["text"]
+
+
+def test_week_2_prompt_includes_the_visible_gap_and_location_total(monkeypatch):
+    """Week 2 shows the week 1 gap, so the model is given that gap and the location total."""
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    rows = _official_fifteen()
+    ranked = sorted(rows, key=lambda row: -row["gap_pp"])
+    summary = {"n_entities": 958, "n_with_rate": 900, "n_worse": 40, "threshold_pp": 5, "comparator": 0.261}
+    definition = {"source_label": "HRSA UDS health centers", "year": 2024}
+    facts = agent_facts(2, summary, ranked, definition, open_tasks=0)
+    facts["direction"] = "lower_better"
+    seen = {}
+
+    def grab(api_key, model, system, user):
+        seen["system"] = system
+        seen["user"] = user
+        return "958 locations are in this file. BRISTOL BAY BOROUGH is on the chart."
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", grab)
+    answer = agent_turn(2, facts, "How many locations are in this week?", revealed=False, rows=rows)
+    assert "49.8" in seen["user"]
+    assert "BRISTOL BAY BOROUGH" in seen["user"]
+    assert "958" in seen["user"]
+    assert "cannot show" not in seen["system"].lower()
+    assert "958" in answer["text"]
+    assert "BRISTOL BAY BOROUGH" in answer["text"]
+    assert answer["fallback_reason"] != "A figure that was not on the page was left out."
+
+
 def test_a_name_or_the_gap_matches_the_insight():
     rows = [{"entity_name": "Cedar Clinic", "gap_pp": 12.5, "rate": 0.4}]
     assert insight_matches("Cedar Clinic is the worst", rows)

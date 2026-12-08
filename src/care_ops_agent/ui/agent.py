@@ -540,6 +540,11 @@ def _attach_stats(context: dict[str, Any]) -> None:
     context["stats"] = stats
 
 
+def _asks_about_state(question: str) -> bool:
+    """A question about a state uses the state table, not the center bars."""
+    return re.search(r"\bstates?\b", question or "", re.IGNORECASE) is not None
+
+
 def _is_next_question(question: str) -> bool:
     text = re.sub(r"[^a-z\s]", "", str(question or "").lower())
     text = re.sub(r"\s+", " ", text).strip()
@@ -640,9 +645,10 @@ def _week_two_answer(question: str, context: dict[str, Any]) -> str:
     if severity:
         lead = severity[0]
         parts.append(
-            f"The widest state-level effect is {lead['state']} at {lead['effect']} "
-            f"({lead['patients']} patients, state rate {lead['rate_percent']} percent). "
-            "That is a pooled state, not one health center's gap."
+            f"The most severe state is {lead['state']}, rank {lead.get('rank', 1)}, "
+            f"shrunk gap {lead.get('shrunk_gap_points')} points, Cohen's h {lead['effect']}, "
+            f"Wilson {lead.get('ci_low')} to {lead.get('ci_high')} "
+            f"({lead.get('centers')} centers, {lead['patients']} patients)."
         )
         flagged = [f"{item['state']} ({', '.join(item['flags'])})" for item in severity if item.get("flags")]
         if flagged:
@@ -881,10 +887,12 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
     _attach_stats(context)
 
     def render(kept: list[dict[str, Any]], asked_text: str) -> str:
-        gaps = [bar["gap_pp"] for bar in kept if bar.get("gap_pp") is not None]
+        state_only = bool(context.get("state_only"))
+        severity = list(context.get("severity") or []) if state_only else []
+        gaps = [] if state_only else [bar["gap_pp"] for bar in kept if bar.get("gap_pp") is not None]
         with_counts = int(context.get("week") or 1) >= 2
         lines = [
-            "Look at the chart and table above.",
+            "state_severity" if state_only else "Look at the chart and table above.",
             f"Q: {asked_text}",
             (
                 f"national_rate_percent={context.get('national_percent')} "
@@ -892,9 +900,10 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
                 f"locations_with_a_rate={context.get('n_with_rate')} "
                 f"year={context.get('reporting_year')}"
             ),
-            f"bars_on_chart={chart.get('n_bars')} hidden={chart.get('hidden_bars')}",
             f"week={context.get('week') or 1}",
         ]
+        if not state_only:
+            lines.append(f"bars_on_chart={chart.get('n_bars')} hidden={chart.get('hidden_bars')}")
         if with_counts:
             lines.append(
                 f"locations_on_page={context.get('n_entities')} "
@@ -908,9 +917,9 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
             lines.append(f"tableau_linked={context['tableau_linked']}")
         if context.get("plan_note"):
             lines.append(str(context["plan_note"]))
-        if gaps:
+        if gaps and not state_only:
             lines.append(f"visible_gaps={min(gaps)} to {max(gaps)}")
-        stats = context.get("stats") or {}
+        stats = {} if state_only else (context.get("stats") or {})
         if stats:
             lines.append(
                 f"visible_bars={stats.get('visible_bars')} gap_min={stats.get('gap_min')} "
@@ -924,32 +933,22 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
                 lines.append(
                     f"quote_{claim['points']}: at_least={claim['bars_at_least']} within_3={claim['bars_within_3']}"
                 )
-        furthest = context.get("furthest") or {}
-        if furthest.get("name"):
-            lines.append(
-                f"furthest={furthest.get('name')}|{furthest.get('rate_percent')}|{furthest.get('gap_pp')}"
-            )
-        elif chart.get("hidden_bars"):
-            lines.append("A widest bar is hidden. Do not name it or its gap.")
-        severity = list(context.get("severity") or [])
+        if not state_only:
+            furthest = context.get("furthest") or {}
+            if furthest.get("name"):
+                lines.append(
+                    f"furthest={furthest.get('name')}|{furthest.get('rate_percent')}|{furthest.get('gap_pp')}"
+                )
+            elif chart.get("hidden_bars"):
+                lines.append("A widest bar is hidden. Do not name it or its gap.")
         if severity:
-            lines.append(
-                "State-level rows are pooled states. Center-level rows are single health centers. "
-                "A state rate is not a center gap."
-            )
-        national = context.get("national_percent")
-        for item in severity[:10]:
-            flags = ",".join(item.get("flags") or []) or "none"
-            state_gap = item.get("rate_percent")
-            if state_gap is not None and national is not None:
-                state_gap = round(float(state_gap) - float(national), 1)
-            lines.append(
-                f"state-level {item['state']} centers={item.get('centers')} "
-                f"patients={item['patients']} rate_percent={item['rate_percent']} "
-                f"shrunk_percent={item.get('shrunk_percent')} cohen_h={item['effect']} "
-                f"z_score={item.get('z_score')} wilson_low={item.get('ci_low')} "
-                f"wilson_high={item.get('ci_high')} state_gap_points={state_gap} flags={flags}"
-            )
+            for item in severity[:10]:
+                lines.append(
+                    f"rank={item.get('rank')} state={item['state']} "
+                    f"shrunk_gap_points={item.get('shrunk_gap_points')} cohen_h={item['effect']} "
+                    f"wilson_low={item.get('ci_low')} wilson_high={item.get('ci_high')} "
+                    f"centers={item.get('centers')} patients={item['patients']}"
+                )
         for item in (context.get("associations") or [])[:5]:
             lines.append(
                 f"association {item['state']} {item['label']} correlation={item['correlation']} "
@@ -962,12 +961,9 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
             )
         if context.get("association_note"):
             lines.append(str(context["association_note"]))
-        bar_label = (
-            "center-level name|center_rate_percent|center_gap_points: "
-            if severity
-            else "name|rate|gap: "
-        )
-        lines.append(bar_label + "; ".join(_bar_cell(bar, with_counts=with_counts) for bar in kept))
+        if not state_only:
+            label = "center_chart\nname|rate|gap: " if with_counts else "name|rate|gap: "
+            lines.append(label + "; ".join(_bar_cell(bar, with_counts=with_counts) for bar in kept))
         return "\n".join(lines)
 
     kept = list(bars)
@@ -1310,6 +1306,10 @@ def agent_turn(
         answer = _fallback_answer("", context, revealed=revealed)
         return _grounded(answer, context, reason=LONG_QUESTION_NOTE)
     asked = raw.strip()
+    if week_number == 2 and _asks_about_state(asked):
+        context["state_only"] = True
+        context["chart"] = {"n_bars": 0, "x_axis": "", "y_axis": None, "bars": [], "hidden_bars": 0}
+        context["table"] = []
     names = [str(row.get("entity_name") or "") for row in (rows or [])]
     names.extend(str(bar.get("name") or "") for bar in (context.get("chart") or {}).get("bars") or [])
     context["question_numbers"] = _figures_outside_names(asked, names)

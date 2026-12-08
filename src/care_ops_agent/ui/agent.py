@@ -7,7 +7,7 @@ import math
 import re
 from typing import Any
 
-from care_ops_agent.guards.numeric_fidelity import check_narrative
+from care_ops_agent.guards.numeric_fidelity import FidelityResult, check_narrative
 from care_ops_agent.llm import _adds_number_word, ask_model
 from care_ops_agent.public.walkthrough import CHART_LIMIT, split_counts
 
@@ -18,8 +18,9 @@ AGENT_SYSTEM = (
     "Do not claim one of those figures is missing. "
     "Do not list every place. Do not repeat the question. "
     "Use only names and numbers in the message. "
-    "good_control_patients, poor_control_patients, and total_patients are patient counts for that place. "
-    "locations_on_page counts places. It is not a national sample size. "
+    "Patient counts on a place are patients in good control, patients in poor control, and the total. "
+    "The count of places on the page is not a national sample size. "
+    "Say that in plain words. Do not write a label that contains an underscore. "
     "Do not invent a rate, a count, a year, or a place. "
     "If a bar is hidden, do not guess its name or its gap."
 )
@@ -188,9 +189,94 @@ def insight_matches(message: str, rows: list[dict[str, Any]] | None) -> bool:
     return _has_number(text, float(gap))
 
 
+_PATIENT_CLUSTER = re.compile(
+    r"good_control_patients\s*[:=]\s*(\d+(?:\.\d+)?)"
+    r"(?:\s*[/,|]\s*|\s+)"
+    r"poor_control_patients\s*[:=]\s*(\d+(?:\.\d+)?)"
+    r"(?:\s*[/,|]\s*|\s+)"
+    r"total_patients\s*[:=]\s*(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_KEY_VALUE = re.compile(
+    r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\s*[:=]\s*(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_SNAKE_KEY = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", re.IGNORECASE)
+_KEY_VALUE_PHRASE = {
+    "good_control_patients": "{value} patients in good control",
+    "poor_control_patients": "{value} patients in poor control",
+    "total_patients": "{value} total patients",
+    "locations_on_page": "{value} locations",
+    "national_rate_percent": "a national rate of {value} percent",
+    "locations_with_a_rate": "{value} locations with a rate",
+    "bars_on_chart": "{value} bars on the chart",
+    "chart_share_percent": "{value} percent of locations",
+    "visible_bars": "{value} bars",
+    "gap_min": "a smallest gap of {value}",
+    "gap_max": "a largest gap of {value}",
+    "gap_median": "a median gap of {value}",
+    "bars_above_national": "{value} bars above the national rate",
+    "within_points": "{value} points",
+    "workbook_rows": "{value} rows",
+    "open_tasks": "{value} open tasks",
+    "with_a_rate": "{value} with a rate",
+    "hidden_bars": "{value} hidden bars",
+    "visible_gaps": "gaps of {value}",
+}
+_KEY_WORD = {
+    "good_control_patients": "patients in good control",
+    "poor_control_patients": "patients in poor control",
+    "total_patients": "total patients",
+    "locations_on_page": "locations on the page",
+    "national_rate_percent": "national rate",
+    "locations_with_a_rate": "locations with a rate",
+    "bars_on_chart": "bars on the chart",
+    "chart_share_percent": "share of locations",
+    "visible_bars": "visible bars",
+    "gap_min": "smallest gap",
+    "gap_max": "largest gap",
+    "gap_median": "median gap",
+    "bars_above_national": "bars above the national rate",
+    "within_points": "points",
+    "workbook_rows": "workbook rows",
+    "open_tasks": "open tasks",
+    "with_a_rate": "with a rate",
+    "hidden_bars": "hidden bars",
+    "visible_gaps": "visible gaps",
+    "tableau_linked": "linked chart",
+}
+
+
+def _plain_prompt_keys(text: str) -> str:
+    """Turn leaked prompt labels into plain words. A label the reply does not need is dropped."""
+
+    def cluster(match: re.Match[str]) -> str:
+        return (
+            f"{match.group(1)} patients in good control, "
+            f"{match.group(2)} in poor control, {match.group(3)} total"
+        )
+
+    def key_value(match: re.Match[str]) -> str:
+        phrase = _KEY_VALUE_PHRASE.get(match.group(1).lower())
+        if phrase is None:
+            return match.group(2)
+        return phrase.format(value=match.group(2))
+
+    def key_word(match: re.Match[str]) -> str:
+        return _KEY_WORD.get(match.group(0).lower(), "")
+
+    cleaned = _PATIENT_CLUSTER.sub(cluster, text)
+    cleaned = _KEY_VALUE.sub(key_value, cleaned)
+    cleaned = _SNAKE_KEY.sub(key_word, cleaned)
+    cleaned = cleaned.replace(" / ", ", ")
+    cleaned = re.sub(r"\s+([,.;:])", r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip()
+
+
 def _strip_internal(text: str) -> str:
     cleaned = _INTERNAL_LINE.sub(" ", str(text or ""))
-    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    return _plain_prompt_keys(cleaned)
 
 
 def _flat(text: str) -> str:
@@ -812,6 +898,69 @@ def _for_figure_check(sentence: str) -> str:
     return text.strip()
 
 
+def _chart_patient_counts(context: dict[str, Any]) -> list[tuple[float | None, float | None, float | None]]:
+    rows = []
+    for bar in (context.get("chart") or {}).get("bars") or []:
+        good = bar.get("good_count")
+        bad = bar.get("bad_count")
+        total = bar.get("denominator")
+        if total is None and good is not None and bad is not None:
+            total = float(good) + float(bad)
+        rows.append((
+            None if good is None else float(good),
+            None if bad is None else float(bad),
+            None if total is None else float(total),
+        ))
+    return rows
+
+
+def _near_derived(value: float, true: float) -> bool:
+    """Whole-number rounding for a larger figure, and a tenth for a small share."""
+    if abs(true) >= 10:
+        return abs(value - true) <= 0.51
+    return abs(value - true) <= 0.15
+
+
+def _is_derived_figure(value: float, context: dict[str, Any]) -> bool:
+    """A share or a total that is just the page counts added or divided."""
+    counts = _chart_patient_counts(context)
+    goods = [good for good, _bad, _total in counts if good is not None]
+    bads = [bad for _good, bad, _total in counts if bad is not None]
+    totals = [total for _good, _bad, total in counts if total is not None]
+    summed = [sum(group) for group in (goods, bads, totals) if group]
+    for true in summed:
+        if abs(value - true) <= 0.51:
+            return True
+    ratios: list[float] = []
+
+    def add_ratio(numerator: float | None, denominator: float | None) -> None:
+        if numerator is None or denominator is None or denominator == 0:
+            return
+        ratios.append(100.0 * float(numerator) / float(denominator))
+
+    chart = context.get("chart") or {}
+    add_ratio(chart.get("n_bars"), context.get("n_entities"))
+    add_ratio(context.get("n_with_rate"), context.get("n_entities"))
+    sum_good = sum(goods) if goods else None
+    sum_bad = sum(bads) if bads else None
+    sum_total = sum(totals) if totals else None
+    for good, bad, total in counts:
+        add_ratio(good, total)
+        add_ratio(bad, total)
+        add_ratio(good, bad)
+        add_ratio(bad, good)
+        add_ratio(good, sum_good)
+        add_ratio(bad, sum_bad)
+        add_ratio(total, sum_total)
+    return any(_near_derived(value, true) for true in ratios)
+
+
+def _reply_figures(text: str, context: dict[str, Any]) -> FidelityResult:
+    result = check_narrative(text, context)
+    unknown = [value for value in result.unknown if not _is_derived_figure(value, context)]
+    return FidelityResult(ok=not unknown, unknown=unknown)
+
+
 _COUNT_TOPIC = re.compile(
     r"\b(tasks?|resolv\w*|close-?outs?|still open|open from)\b",
     re.IGNORECASE,
@@ -931,7 +1080,7 @@ def _kept_model_text(
         checked = _for_figure_check(sentence)
         invented = _adds_number_word(sentence, prompt) or _misstates_named_bar(checked or sentence, context)
         if re.search(r"\d", checked):
-            invented = invented or not check_narrative(checked, context).ok
+            invented = invented or not _reply_figures(checked, context).ok
         hidden = (not revealed and _leaks_finding(sentence, facts)) or (hide_count and _leaks_hidden_count(sentence))
         denies = _denies_visible_data(sentence, context)
         if invented or hidden or denies:
@@ -1035,7 +1184,7 @@ def agent_turn(
         elif sentences and all(_denies_visible_data(sentence, context) for sentence in sentences):
             reason = "The hosted model skipped the figures on this page."
         return _grounded(answer, context, reason=reason)
-    checked = check_narrative(kept, context)
+    checked = _reply_figures(kept, context)
     return {
         "text": kept,
         "backend": "groq",

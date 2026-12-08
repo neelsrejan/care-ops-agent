@@ -1179,3 +1179,105 @@ def test_http_429_falls_back_after_three_tries(monkeypatch):
     assert result["fallback_reason"] == "The hosted model was busy (rate limit)."
     assert agent_caption(result) == "The hosted model was busy (rate limit); this answer uses the page figures."
     assert "test-key-value" not in str(result)
+
+
+def _week_two_counted_rows():
+    rows = []
+    for index in range(14):
+        rows.append({
+            "entity_name": f"Clinic {index:02d}",
+            "state": "TX",
+            "gap_pp": 10 + index,
+            "rate": 0.4,
+            "numerator": 40,
+            "denominator": 100,
+        })
+    rows.append({
+        "entity_name": "Cedar Clinic",
+        "state": "TX",
+        "gap_pp": 49.8,
+        "rate": 22 / 29,
+        "numerator": 22,
+        "denominator": 29,
+    })
+    return rows
+
+
+def _week_two_facts(rows):
+    facts = agent_facts(
+        2,
+        {"n_entities": 958, "n_with_rate": 900, "n_worse": 40, "threshold_pp": 5, "comparator": 0.261},
+        rows,
+        {"source_label": "HRSA UDS health centers", "year": 2024},
+        open_tasks=0,
+    )
+    facts["direction"] = "lower_better"
+    return facts
+
+
+def test_prompt_keys_in_a_reply_become_plain_words(monkeypatch):
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    rows = [row for row in _week_two_counted_rows() if row["entity_name"] == "Cedar Clinic"]
+    facts = _week_two_facts(rows)
+
+    def complete(api_key, model, system, user):
+        return (
+            "Cedar Clinic has good_control_patients: 7 / poor_control_patients: 22 / total_patients: 29. "
+            "locations_on_page: 958 and bars_on_chart=1. national_rate_percent=26.1."
+        )
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", complete)
+    result = agent_turn(2, facts, "What are the patients behind each percentage?", revealed=True, rows=rows)
+    text = result["text"]
+    for key in (
+        "good_control_patients",
+        "poor_control_patients",
+        "total_patients",
+        "locations_on_page",
+        "bars_on_chart",
+        "national_rate_percent",
+    ):
+        assert key not in text
+    assert "7 patients in good control, 22 in poor control, 29 total" in text
+    assert "958 locations" in text
+    assert "a national rate of 26.1 percent" in text
+    assert "_" not in text
+
+
+def test_location_question_keeps_a_share_and_a_total(monkeypatch):
+    from care_ops_agent.ui.agent import PARTIAL_FIGURE
+
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    rows = _week_two_counted_rows()
+    facts = _week_two_facts(rows)
+    question = "How many total locations are there, and what are the patients behind each percentage?"
+    replies = {"text": ""}
+
+    def complete(api_key, model, system, user):
+        return replies["text"]
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", complete)
+    replies["text"] = (
+        "There are 958 locations on the page. "
+        "These 15 bars are 1.56 percent of those locations. "
+        "Cedar Clinic has good_control_patients: 7 / poor_control_patients: 22 / total_patients: 29, "
+        "about 24.1 percent in good control. "
+        "Together the bars have 582 patients in poor control."
+    )
+    result = agent_turn(2, facts, question, revealed=True, rows=rows)
+    assert result["fallback_reason"] != PARTIAL_FIGURE
+    assert "left out" not in agent_caption(result)
+    assert "958" in result["text"]
+    assert "1.56" in result["text"]
+    assert "24.1" in result["text"]
+    assert "582" in result["text"]
+    assert "good_control_patients" not in result["text"]
+    assert "7 patients in good control, 22 in poor control, 29 total" in result["text"]
+
+    replies["text"] = "There are 958 locations on the page. The other rate is 99 percent."
+    dropped = agent_turn(2, facts, question, revealed=True, rows=rows)
+    assert "99" not in dropped["text"]
+    assert "958" in dropped["text"]
+    assert dropped["fallback_reason"] == PARTIAL_FIGURE

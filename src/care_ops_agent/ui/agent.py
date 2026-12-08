@@ -9,12 +9,13 @@ from typing import Any
 
 from care_ops_agent.guards.numeric_fidelity import check_narrative
 from care_ops_agent.llm import _adds_number_word, ask_model
-from care_ops_agent.public.walkthrough import CHART_LIMIT
+from care_ops_agent.public.walkthrough import CHART_LIMIT, split_counts
 
 AGENT_SYSTEM = (
     "Answer the person's claim or question first. "
     "Say whether the visible bars support it, partly support it, or do not support it, and cite the stats. "
-    "Then, in one or two sentences, say what this page cannot show and what to look at next. "
+    "Totals, location counts, and rows in this message are on the page. Discuss them. "
+    "Do not claim one of those figures is missing. "
     "Do not list every place. Do not repeat the question. "
     "Use only names and numbers in the message. "
     "Do not invent a rate, a count, a year, or a place. "
@@ -205,7 +206,12 @@ def _leaks_finding(text: str, facts: dict[str, Any]) -> bool:
     if tokens and all(re.search(rf"\b{re.escape(part)}\b", lowered) for part in tokens):
         return True
     gap = facts.get("worst_gap_pp")
-    return gap is not None and _states_gap(lowered, float(gap))
+    if gap is None or not _has_number(lowered, float(gap)):
+        return False
+    national = facts.get("national_percent")
+    if national is not None and abs(float(national) - float(gap)) <= 0.05:
+        return _states_gap(lowered, float(gap))
+    return True
 
 
 def agent_draft(week: int, facts: dict[str, Any], *, revealed: bool = True) -> str:
@@ -264,7 +270,7 @@ def _count(value: Any) -> int | float | None:
     return round(number, 1)
 
 
-def _bar(row: dict[str, Any]) -> dict[str, Any]:
+def _bar(row: dict[str, Any], direction: str = "") -> dict[str, Any]:
     rate = row.get("rate")
     gap = row.get("gap_pp")
     bar: dict[str, Any] = {
@@ -281,6 +287,10 @@ def _bar(row: dict[str, Any]) -> dict[str, Any]:
         bar["numerator"] = numerator
     if denominator is not None:
         bar["denominator"] = denominator
+    good, bad = split_counts(row.get("numerator"), row.get("denominator"), direction)
+    if good is not None:
+        bar["good_count"] = good
+        bar["bad_count"] = bad
     return bar
 
 
@@ -317,7 +327,8 @@ def page_context(
     limit: int = CHART_LIMIT,
     hide_worst: bool = True,
 ) -> dict[str, Any]:
-    """Grounded figures for one reply. Weeks 1 and 2 leave the widest bar out until Show me."""
+    """Grounded figures for one reply. Week 1 leaves the widest bar out until Show me."""
+    direction = str(facts.get("direction") or "")
     ranked = sorted(
         (row for row in (rows or []) if row.get("gap_pp") is not None),
         key=lambda row: -float(row["gap_pp"]),
@@ -325,14 +336,14 @@ def page_context(
     chart_bars = []
     hidden = 0
     for row in ranked:
-        bar = _bar(row)
+        bar = _bar(row, direction)
         if hide_worst and not revealed and _is_worst(bar, facts):
             hidden += 1
             continue
         chart_bars.append(bar)
     table = []
     for row in table_rows if table_rows is not None else ranked:
-        bar = _bar(row)
+        bar = _bar(row, direction)
         if bar["gap_pp"] is None and not bar["name"]:
             continue
         if hide_worst and not revealed and _is_worst(bar, facts):
@@ -446,6 +457,14 @@ def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) 
     asked = str(question or "").strip()
     chart = context["chart"]
     week_number = int(context.get("week") or 1)
+    if "work product" in asked.lower():
+        count = context.get("workbook_rows")
+        noun = context.get("noun") or "places"
+        return (
+            f"The work products are on this page. The review spreadsheet has {count} rows "
+            f"from the {noun} on the chart, with the rate and the patient counts. "
+            "Asana and Salesforce tasks opened for this visit are listed with that spreadsheet."
+        )
     if _is_next_question(asked) and week_number >= 3:
         if revealed and "open_tasks" in context:
             count = context["open_tasks"]
@@ -543,8 +562,11 @@ def estimate_tokens(text: str) -> int:
     return math.ceil(len(text) / _CHARS_PER_TOKEN) if text else 0
 
 
-def _bar_cell(bar: dict[str, Any]) -> str:
-    return f"{bar['name']}|{bar['rate_percent']}|{bar['gap_pp']}"
+def _bar_cell(bar: dict[str, Any], *, with_counts: bool) -> str:
+    cell = f"{bar['name']}|{bar['rate_percent']}|{bar['gap_pp']}"
+    if with_counts and bar.get("bad_count") is not None:
+        cell += f"|on={bar['good_count']}|off={bar['bad_count']}"
+    return cell
 
 
 def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str, int]:
@@ -562,6 +584,7 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
 
     def render(kept: list[dict[str, Any]], asked_text: str) -> str:
         gaps = [bar["gap_pp"] for bar in kept if bar.get("gap_pp") is not None]
+        with_counts = int(context.get("week") or 1) >= 2
         lines = [
             "Look at the chart and table above.",
             f"Q: {asked_text}",
@@ -573,6 +596,11 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
             f"bars_on_chart={chart.get('n_bars')} hidden={chart.get('hidden_bars')}",
             f"week={context.get('week') or 1}",
         ]
+        if with_counts:
+            lines.append(
+                f"locations_on_page={context.get('n_entities')} "
+                f"with_a_rate={context.get('n_with_rate')} These totals are on the page."
+            )
         if context.get("workbook_rows") is not None:
             lines.append(f"workbook_rows={context['workbook_rows']}")
         if context.get("open_tasks") is not None:
@@ -604,7 +632,7 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
             )
         elif chart.get("hidden_bars"):
             lines.append("A widest bar is hidden. Do not name it or its gap.")
-        lines.append("name|rate|gap: " + "; ".join(_bar_cell(bar) for bar in kept))
+        lines.append("name|rate|gap: " + "; ".join(_bar_cell(bar, with_counts=with_counts) for bar in kept))
         return "\n".join(lines)
 
     kept = list(bars)
@@ -624,12 +652,39 @@ def _sentences(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
 
 
-_HIDDEN_COUNT = re.compile(r"\b(tasks?|resolve)\b", re.IGNORECASE)
+_COUNT_TOPIC = re.compile(
+    r"\b(tasks?|resolv\w*|close-?outs?|still open|open from)\b",
+    re.IGNORECASE,
+)
+_DENIES_VISIBLE = re.compile(
+    r"cannot show|can't show|can not show|not on the page|left out|nothing is there|isn't there|is not there",
+    re.IGNORECASE,
+)
 
 
 def _leaks_hidden_count(text: str) -> bool:
-    """A task or close-out count. The digit may already appear on the page for another reason."""
-    return bool(_HIDDEN_COUNT.search(text) and re.search(r"\d", text))
+    """A task or close-out count. A number used as a gap, in points, stays."""
+    if not _COUNT_TOPIC.search(text):
+        return False
+    hits = list(re.finditer(r"(?<![\d.])(\d+(?:\.\d+)?)(?!\d)", text))
+    return any(
+        not re.search(r"\b(gap|points|worse)\b", text[max(0, hit.start() - 16): hit.end() + 20], re.IGNORECASE)
+        for hit in hits
+    )
+
+
+def _denies_visible_data(sentence: str, context: dict[str, Any]) -> bool:
+    """True when a sentence says a figure that is on the page is missing."""
+    if _DENIES_VISIBLE.search(sentence) is None:
+        return False
+    hidden = int((context.get("chart") or {}).get("hidden_bars") or 0)
+    if hidden and not re.search(
+        r"\b(total|totals|location|locations|week|places|centers|counties|contracts|data)\b",
+        sentence,
+        re.IGNORECASE,
+    ):
+        return False
+    return True
 
 
 def _kept_model_text(
@@ -643,15 +698,16 @@ def _kept_model_text(
 ) -> tuple[str, bool]:
     """Drop sentences that invent a number, name the hidden bar, or state a hidden count. Keep the rest."""
     kept: list[str] = []
-    dropped = False
+    invented_dropped = False
     for sentence in _sentences(text):
         invented = not check_narrative(sentence, context).ok or _adds_number_word(sentence, prompt)
         hidden = (not revealed and _leaks_finding(sentence, facts)) or (hide_count and _leaks_hidden_count(sentence))
-        if invented or hidden:
-            dropped = True
+        denies = _denies_visible_data(sentence, context)
+        if invented or hidden or denies:
+            invented_dropped = invented_dropped or bool(invented)
             continue
         kept.append(sentence)
-    return " ".join(kept), dropped
+    return " ".join(kept), invented_dropped
 
 
 def _grounded(
@@ -685,7 +741,7 @@ def agent_turn(
 ) -> dict[str, Any]:
     """The model answers the question from the page. Python only supplies figures and checks them."""
     week_number = int(week)
-    hide_worst = week_number <= 2
+    hide_worst = week_number == 1
     context = page_context(
         facts,
         rows,
@@ -706,9 +762,7 @@ def agent_turn(
         context["open_tasks"] = int(facts.get("open_tasks") or 0)
     if week_number == 4 and facts.get("tableau_linked") is not None:
         context["tableau_linked"] = int(facts.get("tableau_linked") or 0)
-    if week_number == 2 and not revealed:
-        context["plan_note"] = "The place to open is hidden. Do not name it or its gap."
-    elif week_number >= 3 and not revealed:
+    if week_number >= 3 and not revealed:
         context["plan_note"] = (
             "The task count is hidden. Do not say how many tasks are open or how many Resolve closes."
         )
@@ -728,7 +782,7 @@ def agent_turn(
     if model.get("backend") != "groq":
         return _grounded(answer, context, reason=model.get("fallback_reason"))
     hide_count = week_number >= 3 and not revealed
-    kept, dropped = _kept_model_text(
+    kept, invented_dropped = _kept_model_text(
         text,
         context,
         facts,
@@ -738,17 +792,20 @@ def agent_turn(
     )
     if not kept:
         reason = str(model.get("fallback_reason") or "") or "The hosted model changed a number."
+        sentences = _sentences(text)
         if hide_worst and not revealed and text and _leaks_finding(text, facts):
             reason = "The hosted model named a hidden place."
         elif hide_count and text and _leaks_hidden_count(text):
             reason = "The hosted model named a hidden place."
+        elif sentences and all(_denies_visible_data(sentence, context) for sentence in sentences):
+            reason = "The hosted model skipped the figures on this page."
         return _grounded(answer, context, reason=reason)
     checked = check_narrative(kept, context)
     return {
         "text": kept,
         "backend": "groq",
         "fidelity": checked.to_dict(),
-        "fallback_reason": PARTIAL_FIGURE if dropped else None,
+        "fallback_reason": PARTIAL_FIGURE if invented_dropped else None,
     }
 
 
@@ -757,6 +814,11 @@ def agent_caption(result: dict[str, Any]) -> str:
     reason = str(result.get("fallback_reason") or "")
     if result.get("backend") == "groq" and not reason:
         return "The hosted model wrote this. Numbers checked against the source data."
+    if reason == "The hosted model skipped the figures on this page.":
+        return (
+            "The hosted model skipped the figures on this page, so this answer uses them. "
+            "Numbers checked against the source data."
+        )
     if reason == PARTIAL_FIGURE:
         return "A figure that was not on the page was left out. The rest is the hosted model's answer."
     if reason == "The hosted model changed a number.":

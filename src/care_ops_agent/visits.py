@@ -42,6 +42,7 @@ class Tracked:
     session_id: str
     created_on: date | None
     seed: bool = False
+    url: str = ""
 
 
 @dataclass

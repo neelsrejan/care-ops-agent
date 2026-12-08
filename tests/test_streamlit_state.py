@@ -187,7 +187,10 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     week2 = _visible(app)
     assert "Week 2 of 4" in week2
     assert "Talk to the agent" in week2
-    assert "Cedar Clinic" not in week2
+    assert "Carried forward from week 1" in week2
+    assert "Cedar Clinic" in week2
+    assert "patients off the measure" in week2
+    assert "location" in week2
     assert "You asked." not in week2
     app = _click(app, "Show me who is furthest behind")
     app = _click(app, "Back")
@@ -205,20 +208,177 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     assert not any(getattr(item, "label", "") == "Free explore" for item in getattr(app, "toggle", []))
 
     app = _click(app, "Show me the work products")
+    products = _visible(app)
+    assert "Work products" in products
+    assert "review spreadsheet" in products
     app = _click(app, "Add an Asana task")
     assert "Asana isn't connected in this demo" in _visible(app)
     app = _click(app, "Next: Close out")
     assert "Asana isn't connected in this demo" not in _visible(app)
     assert "Week 4 of 4" in _visible(app)
-    _assert_no_menus(app)
-    app = _click(app, "Show me the close-out")
+    assert any(item.label == "Download the Tableau Public extract" for item in app.download_button)
+    assert "When a Tableau Public chart is linked" in _visible(app)
     _assert_no_menus(app)
     app = _click(app, "Resolve this visit")
     assert "has not opened a record" in _visible(app)
+    app = _click(app, "Show me the close-out")
+    landed = _visible(app)
+    assert "Week 1 of 4" in landed
+    assert "Close-out" in landed
+    assert "Back to week 1" in landed
+    _assert_no_menus(app)
     shown = _visible(app)
     for needle in _FORBIDDEN:
         assert needle not in shown
     assert not app.exception
+
+
+def test_weeks_2_to_4_show_counts_links_and_the_closeout(monkeypatch, tmp_path):
+    """Week 2 keeps the gap and the counts. Week 3 shows the work. Week 4 links the chart and returns."""
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("CARE_OPS_OUT", str(tmp_path))
+    monkeypatch.setenv("ASANA_BACKEND", "live")
+    monkeypatch.setenv("ASANA_ACCESS_TOKEN", "tok")
+    monkeypatch.setenv("ASANA_WORKSPACE_GID", "ws")
+    monkeypatch.setenv("SALESFORCE_BACKEND", "live")
+    for name in ("SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN", "SF_CLIENT_ID", "SF_CLIENT_SECRET"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv(
+        "TABLEAU_PUBLIC_URL",
+        "https://public.tableau.com/app/profile/demo/viz/CareGaps/Gaps",
+    )
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    def page() -> None:
+        import streamlit as st
+        import streamlit_app as app
+
+        view = {
+            "direction": "lower_better",
+            "note": {"text": "Numeric note.", "fidelity": {"ok": True}, "backend": "deterministic"},
+            "rows": [
+                {
+                    "entity_name": "Cedar Clinic",
+                    "entity_id": "1",
+                    "state": "TX",
+                    "gap_pp": 20.0,
+                    "rate": 0.6,
+                    "numerator": 30,
+                    "denominator": 50,
+                    "worse": True,
+                    "status": "",
+                },
+                {
+                    "entity_name": "Harbor Clinic",
+                    "entity_id": "2",
+                    "state": "MA",
+                    "gap_pp": 8.0,
+                    "rate": 0.4,
+                    "numerator": 200,
+                    "denominator": 500,
+                    "worse": True,
+                    "status": "",
+                },
+            ],
+            "summary": {
+                "n_entities": 2,
+                "n_with_rate": 2,
+                "n_worse": 2,
+                "threshold_pp": 5,
+                "comparator": 0.3,
+                "pooled_numerator": 230,
+                "pooled_denominator": 550,
+                "direction": "lower_better",
+            },
+            "definition": {
+                "measure_label": "Diabetes poor control",
+                "source_label": "HRSA UDS health centers",
+                "year": 2025,
+            },
+            "source": {},
+        }
+
+        class Asana:
+            def find_project(self, _name):
+                return {"gid": "p1", "permalink_url": "https://app.asana.com/0/p1/list"}
+
+            def create_task(self, _task):
+                return {"gid": "9001", "permalink_url": "https://app.asana.com/0/p1/9001"}
+
+            def get_task(self, gid):
+                return {"name": "[v:visit] Diabetes poor control", "gid": gid}
+
+            def complete_task(self, gid):
+                return {"gid": gid, "completed": True, "permalink_url": "https://app.asana.com/0/p1/9001"}
+
+        class Salesforce:
+            def create_task(self, _subject):
+                return {
+                    "id": "00T1",
+                    "success": True,
+                    "url": "https://example.my.salesforce.com/lightning/r/Task/00T1/view",
+                }
+
+            def get_task(self, key):
+                return {"name": "[v:visit] Diabetes poor control", "id": key}
+
+            def complete_task(self, key):
+                return {"id": key, "completed": True}
+
+        app._asana_client = lambda: Asana()
+        app._salesforce_client = lambda: Salesforce()
+        app._load_view = lambda: (view, None)
+        st.session_state.visit_id = "visit"
+        app._init_state()
+        app._render_weeks()
+
+    app = _run(AppTest.from_function(page, default_timeout=30))
+    app = _click(app, "Show me the gaps")
+    app = _click(app, "Next: Diagnose")
+    week2 = _visible(app)
+    assert "Carried forward from week 1" in week2
+    assert "Cedar Clinic" in week2
+    assert "30 patients off the measure and 20 on it" in week2
+    assert "2 locations" in week2
+    _assert_no_menus(app)
+
+    app = _click(app, "Show me who is furthest behind")
+    app = _click(app, "Next: Do the work")
+    week3 = _visible(app)
+    assert "What's new" in week3
+    assert "Harbor Clinic" in week3
+    assert "largest caseload" in week3
+    app = _click(app, "Show me the work products")
+    products = _visible(app)
+    assert "Work products" in products
+    assert "review spreadsheet" in products
+    app = _click(app, "Add an Asana task")
+    assert any(item.label == "View the open Asana task" for item in app.link_button)
+    app = _click(app, "Add a Salesforce task")
+    assert any(item.label == "View the open Salesforce task" for item in app.link_button)
+    app = _click(app, "Close the Salesforce task")
+    assert any(item.label == "View the closed Salesforce task" for item in app.link_button)
+    assert not any(item.label == "View the open Salesforce task" for item in app.link_button)
+    open_notes = " ".join(getattr(item, "value", "") for item in app.info)
+    assert "A task is open in Salesforce" not in open_notes
+    assert "A task is open in Asana" in open_notes
+    _assert_no_menus(app)
+
+    app = _click(app, "Next: Close out")
+    assert "Week 4 of 4" in _visible(app)
+    assert any(item.label == "Download the Tableau Public extract" for item in app.download_button)
+    assert any(item.label == "Open the Tableau Public chart" for item in app.link_button)
+    assert "Download the extract on this page" not in _visible(app)
+    app = _click(app, "Resolve this visit")
+    assert any(item.label == "View the closed Asana task" for item in app.link_button)
+    app = _click(app, "Show me the close-out")
+    landed = _visible(app)
+    assert "Week 1 of 4" in landed
+    assert "Close-out" in landed
+    assert "Back to week 1" in landed
+    assert any(item.label == "View the closed Asana task" for item in app.link_button)
+    _assert_no_menus(app)
 
 
 def _ask(app, text: str):

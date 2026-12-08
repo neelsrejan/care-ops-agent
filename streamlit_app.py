@@ -32,6 +32,8 @@ from care_ops_agent.act import (
     seed_keys,
 )
 from care_ops_agent.export.sheet import table_xlsx
+from care_ops_agent.export.tableau import public_gap_extract
+from care_ops_agent.public.integrations import configured_tableau_url, tableau_embed_url
 from care_ops_agent.ui.agent import (
     agent_caption,
     agent_facts,
@@ -42,8 +44,10 @@ from care_ops_agent.ui.agent import (
     reveal_on_insight,
 )
 from care_ops_agent.ui.plain import (
+    carried_forward,
     chart_label,
     closed_sentence,
+    closeout_sentence,
     column_titles,
     group_large_counts,
     opened_task_message,
@@ -53,6 +57,8 @@ from care_ops_agent.ui.plain import (
     visitor_count_note,
     visitor_data_message,
     visitor_unavailable,
+    volume_insight,
+    work_products_sentence,
 )
 from care_ops_agent.ui.weeks import WEEKS
 from care_ops_agent.visits import Ledger, Tracked, Visit, VisitError
@@ -72,6 +78,7 @@ from care_ops_agent.public.walkthrough import (
     prompts_for,
     recommendation_note,
     step_index,
+    split_counts,
     table_records,
     widest_rows,
 )
@@ -155,6 +162,8 @@ def _init_state() -> None:
     st.session_state.setdefault("action_notes", {})
     st.session_state.setdefault("finished", False)
     st.session_state.setdefault("closed_summary", "")
+    st.session_state.setdefault("closed_links", [])
+    st.session_state.setdefault("closeout_note", "")
     st.session_state.setdefault("created_systems", [])
     st.session_state.setdefault("download_note", "")
     st.session_state.setdefault("download_week", 0)
@@ -398,11 +407,32 @@ def _recommendation(source_id: str, measure_id: str, fingerprint: str) -> dict:
     return recommendation_note(view["summary"], view["rows"], view["definition"])
 
 
-def _render_chart(rows: list[dict]) -> None:
-    records = table_records(widest_rows(rows, limit=CHART_LIMIT))
+def _direction(view: dict) -> str:
+    return str(view.get("direction") or (view.get("summary") or {}).get("direction") or "")
+
+
+def _focus_rows(rows: list[dict], limit: int = 5) -> list[dict]:
+    return [row for row in rows if row.get("gap_pp") is not None][:limit]
+
+
+def _rate_percent(row: dict) -> str:
+    rate = row.get("rate")
+    if rate is None:
+        return ""
+    return f"{float(rate) * 100:.1f}"
+
+
+def _render_chart(rows: list[dict], *, direction: str = "") -> None:
+    chosen = widest_rows(rows, limit=CHART_LIMIT)
+    records = table_records(chosen)
     if not records:
         st.caption("No entity has a gap on this measure.")
         return
+    if direction:
+        for record, row in zip(records, chosen):
+            good, bad = split_counts(row.get("numerator"), row.get("denominator"), direction)
+            record["patients_on_measure"] = good
+            record["patients_off_measure"] = bad
     frame = pd.DataFrame(records)
     frame["label"] = [chart_label(name, state) for name, state in zip(frame["name"], frame["state"])]
     import altair as alt
@@ -410,6 +440,17 @@ def _render_chart(rows: list[dict]) -> None:
     low = min(0.0, float(frame["gap_pp"].min()))
     high = max(5.0, float(frame["gap_pp"].max()))
     axis = alt.Axis(labelLimit=0, labelColor="#1F2937", titleColor="#1F2937", labelFontSize=14, titleFontSize=16)
+    tooltips = [
+        alt.Tooltip("name:N", title="Name"),
+        alt.Tooltip("state:N", title="State"),
+        alt.Tooltip("rate_percent:Q", title="Rate (%)"),
+        alt.Tooltip("gap_pp:Q", title="Gap vs national rate (points)"),
+    ]
+    if direction and "patients_off_measure" in frame.columns:
+        tooltips.extend([
+            alt.Tooltip("patients_on_measure:Q", title="Patients on the measure"),
+            alt.Tooltip("patients_off_measure:Q", title="Patients off the measure"),
+        ])
     chart = (
         alt.Chart(frame)
         .mark_bar(color="#0B3A5B")
@@ -421,12 +462,7 @@ def _render_chart(rows: list[dict]) -> None:
                 axis=axis,
             ),
             y=alt.Y("label:N", sort="-x", title=None, axis=axis),
-            tooltip=[
-                alt.Tooltip("name:N", title="Name"),
-                alt.Tooltip("state:N", title="State"),
-                alt.Tooltip("rate_percent:Q", title="Rate (%)"),
-                alt.Tooltip("gap_pp:Q", title="Gap vs national rate (points)"),
-            ],
+            tooltip=tooltips,
         )
         .properties(height=max(240, 56 * len(frame)))
     )
@@ -435,6 +471,73 @@ def _render_chart(rows: list[dict]) -> None:
     st.caption(
         f"{len(frame)} {noun}. Length is how many points worse than the national rate."
     )
+
+
+def _count_records(rows: list[dict], direction: str) -> list[dict]:
+    records = []
+    for row in rows:
+        good, bad = split_counts(row.get("numerator"), row.get("denominator"), direction)
+        gap = row.get("gap_pp")
+        records.append({
+            "Name": row.get("entity_name") or row.get("name") or "",
+            "State": row.get("state") or "",
+            "Rate (%)": _rate_percent(row),
+            "Patients on the measure": good,
+            "Patients off the measure": bad,
+            "Gap (points)": None if gap is None else round(float(gap), 1),
+        })
+    return records
+
+
+def _render_count_table(rows: list[dict], direction: str) -> None:
+    records = _count_records(rows, direction)
+    if not records:
+        return
+    st.dataframe(pd.DataFrame(records), width="stretch", hide_index=True)
+
+
+def _render_volume_chart(rows: list[dict], direction: str) -> None:
+    records = []
+    for row in rows:
+        good, bad = split_counts(row.get("numerator"), row.get("denominator"), direction)
+        if bad is None:
+            continue
+        records.append({
+            "name": row.get("entity_name") or "",
+            "state": row.get("state") or "",
+            "label": chart_label(str(row.get("entity_name") or ""), str(row.get("state") or "")),
+            "patients_off_measure": bad,
+            "patients_on_measure": good,
+            "rate_percent": _rate_percent(row),
+            "gap_pp": None if row.get("gap_pp") is None else round(float(row["gap_pp"]), 1),
+        })
+    if not records:
+        st.caption("This file does not include patient counts. The work list is the percentage gaps.")
+        _render_chart(rows)
+        return
+    frame = pd.DataFrame(records)
+    import altair as alt
+
+    axis = alt.Axis(labelLimit=0, labelColor="#1F2937", titleColor="#1F2937", labelFontSize=14, titleFontSize=16)
+    chart = (
+        alt.Chart(frame)
+        .mark_bar(color="#0B3A5B")
+        .encode(
+            x=alt.X("patients_off_measure:Q", title="Patients off the measure", axis=axis),
+            y=alt.Y("label:N", sort="-x", title=None, axis=axis),
+            tooltip=[
+                alt.Tooltip("name:N", title="Name"),
+                alt.Tooltip("rate_percent:N", title="Rate (%)"),
+                alt.Tooltip("patients_on_measure:Q", title="Patients on the measure"),
+                alt.Tooltip("patients_off_measure:Q", title="Patients off the measure"),
+                alt.Tooltip("gap_pp:Q", title="Gap (points)"),
+            ],
+        )
+        .properties(height=max(240, 56 * len(frame)))
+    )
+    st.altair_chart(chart, width="stretch")
+    noun = "bar" if len(frame) == 1 else "bars"
+    st.caption(f"{len(frame)} {noun}. Length is how many patients are off the measure.")
 
 
 def _render_table(rows: list[dict], *, source_id: str, measure_id: str) -> None:
@@ -686,6 +789,7 @@ def _opened() -> list[Tracked]:
             str(item.get("session_id") or ""),
             None,
             seed=key in allow,
+            url=str(item.get("url") or ""),
         ))
     return rows
 
@@ -696,6 +800,7 @@ def _remember(record: Tracked) -> None:
         "key": record.key,
         "name": record.name,
         "session_id": record.session_id,
+        "url": record.url,
     })
     created = [str(item) for item in st.session_state.created_systems]
     if record.system not in created:
@@ -808,12 +913,24 @@ def _add_salesforce(title: str) -> str:
     return opened_task_message("Salesforce")
 
 
-def _resolve() -> str:
-    records = _opened()
+def _remember_closed(record: Tracked) -> None:
+    if not str(record.url or "").startswith("https://"):
+        return
+    links = list(st.session_state.closed_links or [])
+    links.append({"system": record.system, "url": record.url})
+    st.session_state.closed_links = links
+
+
+def _drop_opened(records: list[Tracked]) -> None:
+    closed_keys = {record.key for record in records}
+    st.session_state.opened = [
+        item for item in st.session_state.opened if str(item.get("key") or "") not in closed_keys
+    ]
+
+
+def _close_records(records: list[Tracked]) -> str:
     if not records:
         return "This visit has not opened a record yet."
-    # Check every system first. A later miss must not close the earlier task
-    # and then say that nothing was closed.
     if any(record.system == "asana" for record in records) and not asana_ready():
         return visitor_unavailable("Asana", done="closed")
     if any(record.system != "asana" for record in records) and not salesforce_ready():
@@ -824,11 +941,52 @@ def _resolve() -> str:
     for record in records:
         client = _asana_client() if record.system == "asana" else _salesforce_client()
         close_one(record, visit, ledger, client, resolve=True)
+        _remember_closed(record)
         closed.append(record.system)
-    st.session_state.opened = []
+    _drop_opened(records)
+    notes = dict(st.session_state.action_notes or {})
+    for system in closed:
+        notes.pop(system, None)
+    st.session_state.action_notes = notes
     sentence = closed_sentence(closed)
     st.session_state.closed_summary = sentence
     return sentence
+
+
+def _resolve() -> str:
+    return _close_records(_opened())
+
+
+def _close_salesforce() -> str:
+    records = [record for record in _opened() if record.system == "salesforce"]
+    if not records:
+        return "This visit has not opened a Salesforce task."
+    return _close_records(records)
+
+
+def _render_links(items: list[dict], *, closed: bool) -> None:
+    verb = "closed" if closed else "open"
+    for item in items:
+        url = str(item.get("url") or "")
+        if not url.startswith("https://"):
+            continue
+        system = str(item.get("system") or "")
+        label = {"asana": "Asana", "salesforce": "Salesforce"}.get(system, system or "task")
+        st.link_button(f"View the {verb} {label} task", url)
+
+
+def _render_open_links(system: str) -> None:
+    visit = str(st.session_state.visit_id)
+    items = [
+        item
+        for item in st.session_state.opened
+        if str(item.get("system")) == system and str(item.get("session_id") or "") == visit
+    ]
+    _render_links(items, closed=False)
+
+
+def _render_closed_links() -> None:
+    _render_links(list(st.session_state.closed_links or []), closed=True)
 
 
 def _bars_as_rows(bars: list[dict]) -> list[dict]:
@@ -857,9 +1015,9 @@ def _week_facts(view: dict, week: int) -> dict:
         view.get("definition"),
         open_tasks=open_tasks,
     )
+    facts["direction"] = str(view.get("direction") or (view.get("summary") or {}).get("direction") or "")
     if week == 4:
-        tableau = os.environ.get("TABLEAU_PUBLIC_URL", "").strip()
-        facts["tableau_linked"] = 1 if tableau.startswith("https://public.tableau.com/") else 0
+        facts["tableau_linked"] = 1 if configured_tableau_url() else 0
     return facts
 
 
@@ -891,7 +1049,7 @@ def _chart_rows(view: dict, week: int, *, revealed: bool) -> list[dict]:
         view.get("rows"),
         revealed=revealed,
         limit=5 if week >= 2 else CHART_LIMIT,
-        hide_worst=week <= 2,
+        hide_worst=week == 1,
     )
     return _bars_as_rows(context["chart"]["bars"])
 
@@ -922,48 +1080,90 @@ def _render_week_body(week: int, view: dict) -> None:
         _render_table(shown, source_id=st.session_state.source_id, measure_id=st.session_state.measure_id)
         return
     if week == 2:
-        focus = _chart_rows(view, 2, revealed=int(st.session_state.shown_week) >= 2)
+        direction = _direction(view)
+        focus = _focus_rows(rows)
+        summary = view.get("summary") or {}
         if focus:
-            _render_chart(focus)
-            _render_gap_table(focus)
+            worst = focus[0]
+            good, bad = split_counts(worst.get("numerator"), worst.get("denominator"), direction)
+            st.write(carried_forward(
+                str(worst.get("entity_name") or "The widest gap"),
+                str(worst.get("state") or ""),
+                _rate_percent(worst),
+                round(float(worst["gap_pp"]), 1),
+                good,
+                bad,
+                int(summary.get("n_entities") or 0),
+                int(summary.get("n_with_rate") or 0),
+            ))
+            _render_chart(focus, direction=direction)
+            _render_count_table(focus, direction)
         else:
-            st.caption("The widest bar stays off this chart until Show me.")
+            st.caption("No place has a gap on this measure.")
         return
     if week == 3:
-        focus = _chart_rows(view, 3, revealed=True)
+        direction = _direction(view)
+        focus = _focus_rows(rows)
         if focus:
-            _render_chart(focus)
-            _render_gap_table(focus)
-        records = table_records(widest_rows(rows, limit=CHART_LIMIT))
-        st.download_button(
-            "Download the Excel review",
-            table_xlsx(
-                records,
-                title=view["definition"]["measure_label"],
-                source_id=st.session_state.source_id,
-                measure_id=st.session_state.measure_id,
-            ),
-            file_name="care_gap_review.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
+            volume = _volume_row(focus, direction)
+            leader = volume or focus[0]
+            st.write(volume_insight(
+                str(focus[0].get("entity_name") or ""),
+                str(leader.get("entity_name") or ""),
+                split_counts(leader.get("numerator"), leader.get("denominator"), direction)[1],
+                _rate_percent(leader),
+            ))
+            _render_volume_chart(focus, direction)
+            _render_count_table(focus, direction)
+        if int(st.session_state.shown_week) >= 3:
+            review = table_records(widest_rows(rows, limit=CHART_LIMIT))
+            st.subheader("Work products")
+            st.write(work_products_sentence(len(review)))
+            st.download_button(
+                "Download the Excel review",
+                table_xlsx(
+                    review,
+                    title=view["definition"]["measure_label"],
+                    source_id=st.session_state.source_id,
+                    measure_id=st.session_state.measure_id,
+                ),
+                file_name="care_gap_review.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
         title = view["definition"]["measure_label"]
         _run_action("Add an Asana task", "asana", lambda: _add_asana(title))
         _show_note("asana")
+        _render_open_links("asana")
         _run_action("Add a Salesforce task", "salesforce", lambda: _add_salesforce(title))
         _show_note("salesforce")
+        _render_open_links("salesforce")
+        if _has_open("salesforce"):
+            _run_action("Close the Salesforce task", "salesforce-close", _close_salesforce)
+            _show_note("salesforce-close")
+        _render_closed_links()
         return
-    focus = _chart_rows(view, 4, revealed=True)
+    direction = _direction(view)
+    focus = _focus_rows(rows)
     if focus:
-        _render_chart(focus)
-        _render_gap_table(focus)
-    tableau = os.environ.get("TABLEAU_PUBLIC_URL", "").strip()
-    if tableau.startswith("https://public.tableau.com/"):
+        _render_chart(focus, direction=direction)
+        _render_count_table(focus, direction)
+    measure = str((view.get("definition") or {}).get("measure_label") or "")
+    st.download_button(
+        "Download the Tableau Public extract",
+        public_gap_extract(rows, measure=measure, direction=direction).encode(),
+        file_name="care_gap_tableau.csv",
+        mime="text/csv",
+    )
+    tableau = configured_tableau_url()
+    if tableau:
         st.link_button("Open the Tableau Public chart", tableau)
+        st.components.v1.iframe(tableau_embed_url(tableau), height=520)
     else:
         st.write(tableau_unlinked_message())
     _run_action("Resolve this visit", "resolve", _resolve)
     with st.container():
         _show_note("resolve")
+    _render_closed_links()
     if st.button("Finish the story", type="primary", key="finish-story"):
         st.session_state.finished = True
         if not st.session_state.closed_summary:
@@ -989,6 +1189,27 @@ def _clear_banner() -> None:
     st.session_state.action_notes = {}
     st.session_state.download_note = ""
     st.session_state.download_week = 0
+
+
+def _volume_row(rows: list[dict], direction: str) -> dict | None:
+    best: dict | None = None
+    best_bad: float | None = None
+    for row in rows:
+        _good, bad = split_counts(row.get("numerator"), row.get("denominator"), direction)
+        if bad is None:
+            continue
+        if best_bad is None or float(bad) > best_bad:
+            best = row
+            best_bad = float(bad)
+    return best
+
+
+def _return_to_week_one() -> None:
+    summary = str(st.session_state.closed_summary or "").strip()
+    st.session_state.closeout_note = closeout_sentence(summary)
+    st.session_state.shown_week = max(int(st.session_state.shown_week), 4)
+    st.session_state.week = 1
+    st.rerun()
 
 
 def _render_focus(rows: list[dict]) -> None:
@@ -1156,6 +1377,9 @@ def _render_week_one() -> None:
     spec = WEEKS[0]
     st.progress(1 / 4)
     st.subheader("Week 1 of 4 — Find the gaps")
+    if st.session_state.get("closeout_note"):
+        st.info(str(st.session_state.closeout_note))
+        _render_closed_links()
     st.write(spec.intro)
     if st.session_state.banner and int(st.session_state.banner_week) in (0, 1):
         st.info(st.session_state.banner)
@@ -1226,8 +1450,11 @@ def _render_weeks() -> None:
         _render_week_body(week, view)
         _render_week1_talk(view, shown=shown, week=week)
     if view is not None and st.button(spec.show_label, type="primary", key=f"show-{week}", disabled=shown):
+        if week == 4:
+            _return_to_week_one()
+            return
         with st.spinner("The agent is reading this week's counts."):
-            result = _week_reply(view, week, revealed=True)
+            result = _week_reply(view, week, spec.show_label, revealed=True)
         st.session_state.last_reply = {"week": week, "user_text": "Show me", "shown": True, **result}
         st.session_state.shown_week = max(int(st.session_state.shown_week), week)
         st.rerun()

@@ -585,7 +585,8 @@ def test_later_weeks_hide_the_count_until_show_me(monkeypatch):
     facts2 = agent_facts(2, summary, ranked, definition, open_tasks=0)
     hidden = agent_turn(2, facts2, "Who is furthest behind?", revealed=False, rows=rows)
     assert hidden["backend"] == "groq"
-    assert "BRISTOL" not in hidden["text"] and "49.8" not in seen["user"]
+    assert "BRISTOL" not in hidden["text"]
+    assert "49.8" in seen["user"]
     assert seen["size"] <= PROMPT_TOKEN_CAP
     assert reveal_on_insight(2, "BRISTOL BAY BOROUGH is behind", ranked)
     assert not reveal_on_insight(3, "BRISTOL BAY BOROUGH is the one to file", ranked)

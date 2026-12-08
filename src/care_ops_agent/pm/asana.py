@@ -160,13 +160,23 @@ class LiveAsanaClient:
             payload["due_on"] = task["due_on"]
         if task.get("project_gid"):
             payload["projects"] = [task["project_gid"]]
-        return self._send("POST", "/tasks", json={"data": payload})["data"]
+        return self._send(
+            "POST",
+            "/tasks",
+            json={"data": payload},
+            params={"opt_fields": "gid,name,permalink_url"},
+        )["data"]
 
     def complete_task(self, gid: str) -> dict[str, Any]:
-        return self._send("PUT", f"/tasks/{gid}", json={"data": {"completed": True}})["data"]
+        return self._send(
+            "PUT",
+            f"/tasks/{gid}",
+            json={"data": {"completed": True}},
+            params={"opt_fields": "gid,permalink_url,completed"},
+        )["data"]
 
     def get_task(self, gid: str) -> dict[str, Any]:
-        body = self._send("GET", f"/tasks/{gid}", params={"opt_fields": "name,completed"})
+        body = self._send("GET", f"/tasks/{gid}", params={"opt_fields": "name,completed,permalink_url"})
         return body.get("data") or {}
 
 

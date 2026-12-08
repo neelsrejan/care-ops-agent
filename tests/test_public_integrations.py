@@ -99,7 +99,7 @@ def test_asana_probe_is_read_only_and_hides_the_token(monkeypatch):
     status = asana_status()
     assert status["ok"] is True
     assert status["open_count"] == 1 and status["complete_count"] == 1
-    assert status["url"] == "https://app.asana.com/0/9/list"
+    assert status["url"] == "https://app.asana.com/0/9/board"
     assert "secret-asana-token" not in status["summary"]
     assert calls[0][1] == "Bearer secret-asana-token"
     assert all("post" not in url for url, _, _ in calls)

@@ -180,9 +180,8 @@ def test_visitor_copy_hides_field_codes_and_secret_names():
     assert titles["numerator"] == "Poor-control patients"
     assert "status" not in titles
     label = chart_label("MINISTRY OF HEALTH AND ENVIRONMENT", "MH")
-    assert "MINISTRY OF HEALTH AND ENVIRONMENT" in label
-    assert label.endswith("MH")
-    assert "\n" in label
+    assert label == "MINISTRY OF HEALTH AND ENVIRONMENT (MH)"
+    assert "\n" not in label
     doubled = chart_label("RURAL HEALTH CORP. OF NORTHEASTERN PA", "PA")
     assert doubled.count("PA") == 1
     assert "PA\nPA" not in doubled

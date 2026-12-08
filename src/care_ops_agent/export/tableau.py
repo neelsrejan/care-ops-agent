@@ -56,6 +56,110 @@ def public_gap_extract(rows: list[dict[str, Any]], *, measure: str, direction: s
     return "\n".join(lines) + "\n"
 
 
+_ATTRIBUTE_COLUMNS = (
+    "pct_uninsured",
+    "pct_medicaid",
+    "pct_medicare",
+    "pct_private",
+    "pct_below_100_fpl",
+    "pct_under_18",
+    "pct_18_to_64",
+    "pct_65_plus",
+    "pct_hispanic",
+    "pct_black",
+    "pct_white",
+    "pct_asian",
+    "pct_aian",
+    "pct_nhpi",
+    "pct_rural",
+    "ftes_per_1000",
+    "cost_per_patient",
+    "open_edits",
+)
+
+
+def public_walkthrough_extract(
+    rows: list[dict[str, Any]],
+    *,
+    measure: str,
+    direction: str,
+    comparator: float | None = None,
+) -> str:
+    """Center rows and state rows for a Tableau Public filled map.
+
+    There is no latitude in the UDS file. The state abbreviation is the map field.
+    """
+    import io
+
+    from care_ops_agent.public.analysis import state_severity
+    from care_ops_agent.public.walkthrough import split_counts
+
+    header = [
+        "level", "name", "state", "gap_issue", "severity", "rate_percent", "gap_points",
+        "patients_poor", "patients_good", "patients", "measure", *_ATTRIBUTE_COLUMNS,
+    ]
+    effects = {
+        item["state"]: item["effect"]
+        for item in state_severity(rows, direction=direction, national=comparator)
+    }
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=header, lineterminator="\n")
+    writer.writeheader()
+
+    def emit(record: dict[str, Any]) -> None:
+        writer.writerow({key: "" if record.get(key) is None else record.get(key) for key in header})
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if row.get("gap_pp") is None and row.get("rate") is None:
+            continue
+        rate = row.get("rate")
+        good, bad = split_counts(row.get("numerator"), row.get("denominator"), direction)
+        denominator = row.get("denominator")
+        state = str(row.get("state") or "")
+        attrs = row.get("attributes") or {}
+        record = {
+            "level": "center",
+            "name": str(row.get("entity_name") or row.get("name") or ""),
+            "state": state,
+            "gap_issue": measure,
+            "severity": effects.get(state, ""),
+            "rate_percent": None if rate is None else round(float(rate) * 100.0, 1),
+            "gap_points": None if row.get("gap_pp") is None else round(float(row["gap_pp"]), 1),
+            "patients_poor": bad,
+            "patients_good": good,
+            "patients": None if denominator is None else int(float(denominator)),
+            "measure": measure,
+        }
+        for key in _ATTRIBUTE_COLUMNS:
+            record[key] = attrs.get(key, "")
+        emit(record)
+        grouped.setdefault(state, []).append(row)
+    for state, members in sorted(grouped.items()):
+        numerator = sum(
+            float(row["numerator"]) for row in members
+            if row.get("numerator") is not None and row.get("denominator")
+        )
+        denominator = sum(float(row["denominator"]) for row in members if row.get("denominator"))
+        rate = None if not denominator else round(100.0 * numerator / denominator, 1)
+        gap = None
+        if rate is not None and comparator is not None:
+            signed = (comparator - rate / 100.0) if direction == "higher_better" else (rate / 100.0 - comparator)
+            gap = round(signed * 100.0, 1)
+        emit({
+            "level": "state",
+            "name": state,
+            "state": state,
+            "gap_issue": measure,
+            "severity": effects.get(state, ""),
+            "rate_percent": rate,
+            "gap_points": gap,
+            "patients": int(denominator) if denominator else None,
+            "measure": measure,
+        })
+    return out.getvalue()
+
+
 def care_gap_weekly(results: pd.DataFrame) -> list[dict[str, Any]]:
     rows = []
     grouped = results.groupby(["week", "partner_id", "clinic", "measure"], sort=True)

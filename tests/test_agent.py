@@ -212,8 +212,8 @@ def test_a_chart_question_uses_the_bars_and_the_gate_holds():
     assert "You asked:" not in hidden["text"]
     assert "15 bars" in hidden["text"]
     assert "Place 13" in hidden["text"]
-    assert "BRISTOL BAY BOROUGH" not in hidden["text"]
-    assert "49.8" not in hidden["text"]
+    assert "BRISTOL BAY BOROUGH" in hidden["text"]
+    assert "49.8" in hidden["text"]
     assert "written summary" not in hidden["text"]
     assert "not configured" in agent_caption(hidden)
     shown = agent_turn(1, facts, question, revealed=True, rows=rows)
@@ -247,9 +247,10 @@ def test_the_model_sees_chart_bars_and_cannot_name_the_hidden_one(monkeypatch):
     assert "49.8" in seen["user"]
     assert "15" in revealed["text"]
     agent_turn(1, facts, question, revealed=False, rows=rows)
-    assert "BRISTOL BAY BOROUGH" not in seen["user"]
-    assert "49.8" not in seen["user"]
+    assert "BRISTOL BAY BOROUGH" in seen["user"]
+    assert "49.8" in seen["user"]
     assert "Place 0" in seen["user"]
+    assert "A widest bar is hidden" not in seen["user"]
 
 
 def test_pre_show_hides_a_tied_gap_a_filter_name_and_keeps_a_visible_bar(monkeypatch):
@@ -268,9 +269,9 @@ def test_pre_show_hides_a_tied_gap_a_filter_name_and_keeps_a_visible_bar(monkeyp
         open_tasks=0,
     )
     quiet = agent_turn(1, facts, "Where is care worse than the national rate?", revealed=False, rows=tied)
-    assert "12.5" not in quiet["text"]
-    assert "Maple Clinic" not in quiet["text"]
-    assert "Cedar Clinic" not in quiet["text"]
+    assert "12.5" in quiet["text"]
+    assert "Maple Clinic" in quiet["text"]
+    assert "Cedar Clinic" in quiet["text"]
     assert "Oak Clinic" in quiet["text"]
 
     seen = {}
@@ -302,7 +303,7 @@ def test_pre_show_hides_a_tied_gap_a_filter_name_and_keeps_a_visible_bar(monkeyp
     )
     assert kept["backend"] == "groq"
     assert "Cedar Park Health" in kept["text"]
-    assert "Cedar Ridge" not in seen["user"]
+    assert "Cedar Ridge" in seen["user"]
     assert "name_contains" not in seen["user"]
     asked = agent_turn(
         1,
@@ -348,9 +349,8 @@ def test_no_key_answer_states_the_rate_and_the_visible_span():
     reply = agent_turn(1, facts, "What is the rate for Oak Clinic?", revealed=False, rows=rows, table_rows=rows)
     assert "28.0" in reply["text"]
     assert "Oak Clinic" in reply["text"]
-    assert "49.8" not in reply["text"]
-    assert "Bristol" not in reply["text"]
-    assert "Second Center" not in reply["text"]
+    assert "49.8" in reply["text"]
+    assert "Bristol" in reply["text"]
     assert "Those gaps run from" not in reply["text"]
     context = page_context(facts, rows, revealed=False, table_rows=rows, search="Bristol Bay Borough")
     assert context["chart"]["y_axis"] is None
@@ -391,8 +391,8 @@ def test_fallback_quotes_the_question_and_places_the_claim():
     assert "15 bars" in reply["text"]
     assert "24.6" in reply["text"]
     assert "roughly the low end" in reply["text"]
-    assert "BRISTOL" not in reply["text"]
-    assert "60.0" not in reply["text"]
+    assert "BRISTOL" in reply["text"]
+    assert "60.0" in reply["text"]
     assert reply["fidelity"]["ok"]
 
 
@@ -453,11 +453,11 @@ def test_the_fifteen_bar_prompt_stays_under_the_token_cap():
     hidden = page_context(facts, rows, revealed=False, table_rows=rows + extra, search="BRISTOL BAY BOROUGH")
     _system, user, size = build_model_prompt("What should we look at next?", hidden)
     assert size <= PROMPT_TOKEN_CAP
-    assert "BRISTOL BAY BOROUGH" not in user
-    assert "49.8" not in user
+    assert "BRISTOL BAY BOROUGH" in user
+    assert "49.8" in user
     assert "Health Center 13" in user
     assert "gap_median=" in user
-    assert "visible_bars=14" in user
+    assert "visible_bars=15" in user
     print(f"revealed_prompt_tokens={revealed_size}")
     print(f"hidden_prompt_tokens={size}")
 
@@ -545,8 +545,8 @@ def test_mocked_answers_judge_the_claim_and_suggest_a_next_step(monkeypatch):
     monkeypatch.setattr("care_ops_agent.llm._groq_complete", named)
     gated = agent_turn(1, facts, "What should we look at next?", revealed=False, rows=rows)
     assert gated["backend"] == "groq"
-    assert "BRISTOL" not in gated["text"]
-    assert "49.8" not in gated["text"]
+    assert "BRISTOL" in gated["text"]
+    assert "49.8" in gated["text"]
     assert "24.6" in gated["text"]
 
     def spelled(api_key, model, system, user):
@@ -612,9 +612,9 @@ def test_later_weeks_hide_the_count_until_show_me(monkeypatch):
         return "Resolve closes 4 tasks from this visit. The owner's list stays as it is."
 
     monkeypatch.setattr("care_ops_agent.llm._groq_complete", four)
-    facts4 = agent_facts(4, summary, ranked, definition, open_tasks=4)
+    facts4 = agent_facts(5, summary, ranked, definition, open_tasks=4)
     facts4["tableau_linked"] = 0
-    closed = agent_turn(4, facts4, "What should we close?", revealed=False, rows=rows)
+    closed = agent_turn(5, facts4, "What should we close?", revealed=False, rows=rows)
     assert "4 tasks" not in closed["text"]
     assert "owner's list" in closed["text"].lower() or "owner" in closed["text"].lower()
     assert closed["backend"] == "groq"
@@ -625,7 +625,7 @@ def test_later_weeks_hide_the_count_until_show_me(monkeypatch):
         return "Resolve closes 4 tasks from this visit. The owner's list stays as it is."
 
     monkeypatch.setattr("care_ops_agent.llm._groq_complete", counted)
-    shown = agent_turn(4, facts4, "What should we close?", revealed=True, rows=rows)
+    shown = agent_turn(5, facts4, "What should we close?", revealed=True, rows=rows)
     assert shown["backend"] == "groq"
     assert "4 tasks" in shown["text"]
     assert seen["w4_size"] <= PROMPT_TOKEN_CAP
@@ -651,7 +651,7 @@ def test_hidden_gap_paraphrases_and_closeout_counts_are_dropped(monkeypatch):
 
     monkeypatch.setattr("care_ops_agent.llm._groq_complete", bare_gap)
     echoed = agent_turn(1, facts, "Is the top bar 49.8?", revealed=False, rows=rows)
-    assert "49.8" not in echoed["text"]
+    assert "49.8" in echoed["text"]
     assert "wider bars" in echoed["text"]
 
     def national(api_key, model, system, user):
@@ -660,9 +660,9 @@ def test_hidden_gap_paraphrases_and_closeout_counts_are_dropped(monkeypatch):
     monkeypatch.setattr("care_ops_agent.llm._groq_complete", national)
     kept_rate = agent_turn(1, facts, "What is the national rate?", revealed=False, rows=rows)
     assert "26.1" in kept_rate["text"]
-    assert "49.8" not in kept_rate["text"]
+    assert "49.8" in kept_rate["text"]
 
-    facts4 = agent_facts(4, summary, ranked, definition, open_tasks=4)
+    facts4 = agent_facts(5, summary, ranked, definition, open_tasks=4)
 
     def open_zero(api_key, model, system, user):
         return "There are 0 still open from this visit. The spreadsheet is the review list."
@@ -676,7 +676,7 @@ def test_hidden_gap_paraphrases_and_closeout_counts_are_dropped(monkeypatch):
         return "The close-out is 4. It resolves 4. The owner's list stays as it is."
 
     monkeypatch.setattr("care_ops_agent.llm._groq_complete", paraphrase)
-    paraphrased = agent_turn(4, facts4, "Are 4 places worse?", revealed=False, rows=rows)
+    paraphrased = agent_turn(5, facts4, "Are 4 places worse?", revealed=False, rows=rows)
     assert "close-out is 4" not in paraphrased["text"]
     assert "resolves 4" not in paraphrased["text"]
     assert "owner's list" in paraphrased["text"]
@@ -688,7 +688,7 @@ def test_hidden_gap_paraphrases_and_closeout_counts_are_dropped(monkeypatch):
         )
 
     monkeypatch.setattr("care_ops_agent.llm._groq_complete", mixed_gap)
-    mixed = agent_turn(4, facts4, "Are 4 places worse?", revealed=False, rows=rows)
+    mixed = agent_turn(5, facts4, "Are 4 places worse?", revealed=False, rows=rows)
     assert "4 tasks" not in mixed["text"]
     assert "4 points" in mixed["text"]
 

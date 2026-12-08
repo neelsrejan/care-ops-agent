@@ -2,6 +2,7 @@
 CREATE SCHEMA IF NOT EXISTS published;
 DROP TABLE IF EXISTS
   published.hrsa_measure,
+  published.hrsa_attribute,
   published.places_county,
   published.cms_contract_measure,
   published.source
@@ -42,6 +43,12 @@ CREATE TABLE published.hrsa_measure (
   CHECK (numerator >= 0),
   CHECK (numerator <= denominator),
   CHECK (measure_id IN ('breast_cancer_screening', 'bp_control', 'diabetes_poor_control'))
+);
+
+CREATE TABLE published.hrsa_attribute (
+  bhcmis_id text PRIMARY KEY,
+  grant_number text NOT NULL,
+  attrs jsonb NOT NULL
 );
 
 CREATE TABLE published.places_county (

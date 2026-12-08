@@ -88,25 +88,20 @@ SOURCE_SHORT = {
 }
 SOURCE_JOB = {
     "hrsa_uds": (
-        "Python divides each health center's numerator by its denominator and compares "
+        "The page divides each health center's numerator by its denominator and compares "
         "that rate with the pooled national rate."
     ),
     "cms_stars": (
-        "Python averages the contracts that published a percent, with each contract weighted "
+        "The page averages the contracts that published a percent, with each contract weighted "
         "equally, then scores the gap from that mean."
     ),
     "cdc_places": (
-        "Python averages the county estimates with weights equal to the adult population, "
+        "The page averages the county estimates with weights equal to the adult population, "
         "then scores each county's gap from that mean."
     ),
 }
 
-BANNER = (
-    "Public HRSA health-center counts, CMS Medicare Advantage percents, and CDC PLACES county estimates. "
-    "Python computes every rate and gap. A model may only rewrite the wording. "
-    "Not a patient chart and not certified HEDIS. "
-    "The Harbor Health Plan weekly program is a separate labeled simulation and is not this walkthrough."
-)
+BANNER = ""
 
 
 @dataclass(frozen=True)
@@ -188,7 +183,7 @@ def guide_copy(
         "national": {
             "doing": (
                 f"The agent reads every {short} row for {measure}. "
-                f"Python computes the comparator, how many entities have a rate, and how many "
+                f"The page computes the comparator, how many entities have a rate, and how many "
                 f"are at least {threshold} points worse."
             ),
             "why": "The national picture is the baseline. A later step only makes sense against it.",
@@ -200,7 +195,7 @@ def guide_copy(
         },
         "gaps": {
             "doing": (
-                f"The agent ranks the rows by the gap Python just computed and keeps the {CHART_LIMIT} widest. "
+                f"The agent ranks the rows by the gap just computed and keeps the {CHART_LIMIT} widest. "
                 "The chart is only that ranking."
             ),
             "why": "A national average hides the centers, contracts, or counties a program would review first.",
@@ -218,7 +213,7 @@ def guide_copy(
             "doing": (
                 "The agent shows the file it read, the direction of this measure, and the numeric check on its sentence."
             ),
-            "why": "The sentence is allowed to change wording. It is not allowed to introduce a number Python did not compute.",
+            "why": "The sentence is allowed to change wording. It is not allowed to introduce a number the page did not compute.",
             "look": (
                 f"{direction_sentence(source_id, measure_id)} "
                 "The caption under the sentence names the check and the backend. "
@@ -227,7 +222,7 @@ def guide_copy(
         },
         "outcome": {
             "doing": (
-                "The agent states a review recommendation from the gaps Python already computed. "
+                "The agent states a review recommendation from the gaps already computed. "
                 "A model may only rephrase that sentence."
             ),
             "why": "The walkthrough should end on a decision: who to review first, and where the follow-up lives.",
@@ -322,13 +317,31 @@ def _clip(name: str, limit: int = 42) -> str:
     return name[: limit - 1].rstrip() + "…"
 
 
-def filter_rows(rows: list[dict[str, Any]], *, state: str, search: str) -> list[dict[str, Any]]:
+def filter_rows(
+    rows: list[dict[str, Any]],
+    *,
+    state: str,
+    search: str = "",
+    gap_low: float | None = None,
+    gap_high: float | None = None,
+) -> list[dict[str, Any]]:
+    """State, an optional name, and an optional gap range. An empty bound is the actual min or max."""
     shown = rows
     if state and state != "All":
         shown = [row for row in shown if row.get("state") == state]
     needle = (search or "").strip().lower()
     if needle:
         shown = [row for row in shown if needle in (row.get("entity_name") or "").lower()]
+    if gap_low is not None:
+        shown = [
+            row for row in shown
+            if row.get("gap_pp") is not None and float(row["gap_pp"]) + 1e-9 >= float(gap_low)
+        ]
+    if gap_high is not None:
+        shown = [
+            row for row in shown
+            if row.get("gap_pp") is not None and float(row["gap_pp"]) - 1e-9 <= float(gap_high)
+        ]
     return shown
 
 

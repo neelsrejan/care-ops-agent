@@ -70,6 +70,12 @@ def _rows(con: psycopg.Connection, source_id: str, measure_id: str) -> list[dict
             """,
             (measure_id,),
         ).fetchall()
+        attributes: dict[str, Any] = {}
+        if con.execute("SELECT to_regclass('published.hrsa_attribute')").fetchone()[0]:
+            for identifier, payload in con.execute(
+                "SELECT bhcmis_id, attrs FROM published.hrsa_attribute"
+            ).fetchall():
+                attributes[str(identifier)] = payload if isinstance(payload, dict) else {}
         return [
             {
                 "entity_id": row[0],
@@ -78,6 +84,7 @@ def _rows(con: psycopg.Connection, source_id: str, measure_id: str) -> list[dict
                 "city": row[3],
                 "numerator": row[4],
                 "denominator": row[5],
+                "attributes": attributes.get(str(row[0])) or {},
             }
             for row in fetched
         ]

@@ -19,6 +19,7 @@ from care_ops_agent.config import find_repo_root
 from care_ops_agent.public import catalog
 from care_ops_agent.public.download import download_all, file_sha256
 from care_ops_agent.public.dsn import redact, require_hosted_dsn
+from care_ops_agent.public.hrsa_tables import parse_hrsa_attributes
 from care_ops_agent.public.parse import parse_cms_zip, parse_hrsa_xlsx, parse_places_csv
 
 HRSA_COLS = [
@@ -42,12 +43,13 @@ def load_files(folder: Path, dsn: str) -> dict[str, Any]:
     places = parse_places_csv(folder / "places_county_2025.csv")
     cms = parse_cms_zip(folder / "cms_star_ratings.zip")
     hrsa = parse_hrsa_xlsx(folder / "H80-2025.xlsx")
+    attributes = list(parse_hrsa_attributes(folder / "H80-2025.xlsx").values())
     hashes = {name: file_sha256(folder / filename) for name, filename in (
         ("cdc_places", "places_county_2025.csv"),
         ("cms_stars", "cms_star_ratings.zip"),
         ("hrsa_uds", "H80-2025.xlsx"),
     )}
-    return load_rows(dsn, hrsa=hrsa, places=places, cms=cms, hashes=hashes)
+    return load_rows(dsn, hrsa=hrsa, places=places, cms=cms, hashes=hashes, attributes=attributes)
 
 
 def load_rows(
@@ -57,11 +59,17 @@ def load_rows(
     places: list[dict[str, Any]],
     cms: list[dict[str, Any]],
     hashes: dict[str, str],
+    attributes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     try:
         with psycopg.connect(dsn, autocommit=False) as con:
             execute_script(con, find_repo_root() / "sql" / "published" / "01_schema.sql")
             _copy(con, "published.hrsa_measure", HRSA_COLS, [_hrsa(row) for row in hrsa])
+            if attributes:
+                _copy(con, "published.hrsa_attribute", ["bhcmis_id", "grant_number", "attrs"], [
+                    [row["bhcmis_id"], row.get("grant_number") or "", json.dumps(row)]
+                    for row in attributes
+                ])
             _copy(con, "published.places_county", PLACES_COLS, [_places(row) for row in places])
             _copy(con, "published.cms_contract_measure", CMS_COLS, [_cms(row) for row in cms])
             _sources(con, {"hrsa_uds": len(hrsa), "cdc_places": len(places), "cms_stars": len(cms)}, hashes)

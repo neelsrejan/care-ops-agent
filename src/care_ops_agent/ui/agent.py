@@ -22,7 +22,8 @@ AGENT_SYSTEM = (
     "The count of places on the page is not a national sample size. "
     "Say that in plain words. Do not write a label that contains an underscore. "
     "Do not invent a rate, a count, a year, or a place. "
-    "If a bar is hidden, do not guess its name or its gap."
+    "Every bar in this message is on the page. Do not say a bar was left off the chart. "
+    "Use only this week's charts. Do not mention another week's chart."
 )
 PARTIAL_FIGURE = "A figure that was not on the page was left out."
 CONNECTION_STATUS = "This answer uses the connection status for this visit."
@@ -57,16 +58,21 @@ def example_prompts(week: int) -> list[str]:
             "What should we look at next?",
         ],
         2: [
-            "Who is furthest behind?",
-            "Is the widest gap a real gap?",
-            "What should we do next?",
-        ],
-        3: [
-            "What work is ready?",
-            "Should we open a task?",
+            "Which place has the most patients in poor control?",
+            "Which state has the worst care gap after patient count?",
             "What is still not connected?",
         ],
+        3: [
+            "Which attribute is most associated with the gap?",
+            "Is that a cause?",
+            "What shows up across states?",
+        ],
         4: [
+            "What is in the Tableau extract?",
+            "Is a Tableau Public chart linked?",
+            "What should we do next?",
+        ],
+        5: [
             "What should we close?",
             "Were the owner's records touched?",
             "What should we remember?",
@@ -414,14 +420,23 @@ def page_context(
     state: str = "",
     search: str = "",
     limit: int = CHART_LIMIT,
-    hide_worst: bool = True,
+    hide_worst: bool = False,
+    order: str = "gap",
 ) -> dict[str, Any]:
-    """Grounded figures for one reply. Week 1 leaves the widest bar out until Show me."""
+    """Grounded figures for one reply. The bars are the ones on this page."""
     direction = str(facts.get("direction") or "")
-    ranked = sorted(
-        (row for row in (rows or []) if row.get("gap_pp") is not None),
-        key=lambda row: -float(row["gap_pp"]),
-    )[:limit]
+    pool = [row for row in (rows or []) if row.get("gap_pp") is not None]
+    if order == "none":
+        pool = []
+    elif order == "volume":
+        def _volume(row: dict[str, Any]) -> float:
+            _good, bad = split_counts(row.get("numerator"), row.get("denominator"), direction)
+            return -1.0 if bad is None else float(bad)
+
+        pool.sort(key=lambda row: (-_volume(row), str(row.get("entity_name") or "")))
+    else:
+        pool.sort(key=lambda row: -float(row["gap_pp"]))
+    ranked = pool[:limit] if limit else []
     chart_bars = []
     hidden = 0
     for row in ranked:
@@ -448,8 +463,11 @@ def page_context(
         "national_percent": base.get("national_percent"),
         "filters": {"state_code": state, "name_contains": _visible_search(search, facts, revealed=revealed)},
         "chart": {
-            "n_bars": len(ranked),
-            "x_axis": "Points worse than the national rate",
+            "n_bars": len(chart_bars),
+            "x_axis": (
+                "Patients in poor control" if order == "volume"
+                else "Points worse than the national rate" if chart_bars else ""
+            ),
             "y_axis": None,
             "bars": chart_bars,
             "hidden_bars": hidden,
@@ -459,9 +477,10 @@ def page_context(
     if revealed:
         context["n_worse"] = facts.get("n_worse")
         context["threshold_pp"] = facts.get("threshold_pp")
-        if facts.get("worst_name"):
+        worst_name = str(facts.get("worst_name") or "")
+        if order == "gap" and worst_name:
             context["furthest"] = {
-                "name": facts.get("worst_name"),
+                "name": worst_name,
                 "rate_percent": facts.get("worst_percent"),
                 "gap_pp": facts.get("worst_gap_pp"),
             }
@@ -581,7 +600,7 @@ def _patient_total(bar: dict[str, Any]) -> float | None:
 
 
 def _week_two_answer(question: str, context: dict[str, Any]) -> str:
-    """Totals and the patient counts behind each charted percentage."""
+    """This page's poor-control ranking and the state severity list."""
     bars = list((context.get("chart") or {}).get("bars") or [])
     parts = [
         f"This file has {context.get('n_entities')} locations, "
@@ -597,21 +616,64 @@ def _week_two_answer(question: str, context: dict[str, Any]) -> str:
         )
     if counts:
         parts.append("Counts behind each percentage: " + "; ".join(counts) + ".")
-    if bars and bars[0].get("gap_pp") is not None:
+    if bars and bars[0].get("bad_count") is not None:
         top = bars[0]
-        parts.append(f"{top['name']} has the widest gap, {top['gap_pp']} points.")
-        asked = question.lower()
-        total = _patient_total(top)
-        if "real" in asked and "gap" in asked and total is not None and total < _SMALL_PATIENT_COUNT:
+        parts.append(
+            f"{top['name']} has the most patients in poor control, {top['bad_count']} patients."
+        )
+    asked_gap = question.lower()
+    if "real" in asked_gap and "gap" in asked_gap and bars:
+        widest = max(bars, key=lambda bar: float(bar.get("gap_pp") or 0))
+        total = _patient_total(widest)
+        if total is not None and float(total) < _SMALL_PATIENT_COUNT:
             shown = int(total) if float(total).is_integer() else total
             parts.append(
-                f"{top['name']} has only {shown} patients, so that percentage rests on a small count."
+                f"{widest['name']} has only {shown} patients, so that percentage rests on a small count."
             )
+    severity = list(context.get("severity") or [])
+    if severity:
+        lead = severity[0]
+        parts.append(
+            f"The widest state effect is {lead['state']} at {lead['effect']} "
+            f"({lead['patients']} patients, rate {lead['rate_percent']} percent)."
+        )
+        flagged = [f"{item['state']} ({', '.join(item['flags'])})" for item in severity if item.get("flags")]
+        if flagged:
+            parts.append(
+                "Assumption notes: " + "; ".join(flagged) + ". "
+                "Small N, few centers, missing rates, and uneven center size are flagged. This is not an ANOVA."
+            )
+    asked = question.lower()
+    if "not connected" in asked or "salesforce" in asked or "asana" in asked:
+        parts.append(_connection_answer())
     return " ".join(parts)
 
 
+def _association_answer(context: dict[str, Any]) -> str:
+    rows = list(context.get("associations") or [])
+    national = list(context.get("national_associations") or [])
+    if not rows and not national:
+        return (
+            "Center attributes are not loaded, so this page cannot rank them. "
+            "An association is not a cause."
+        )
+    lead = (rows or national)[0]
+    where = lead.get("state") or "US"
+    text = (
+        f"In {where}, {lead['label']} has the strongest association with the gap, "
+        f"correlation {lead['correlation']} across {lead['centers']} centers. "
+        "This is an association, not a cause."
+    )
+    if national and (not rows or national[0]["attribute"] != lead.get("attribute")):
+        top = national[0]
+        text += (
+            f" Across states, {top['label']} leads, correlation {top['correlation']}."
+        )
+    return text
+
+
 def _later_week_answer(question: str, context: dict[str, Any], *, revealed: bool, week_number: int) -> str:
-    """Short answers for weeks 3 and 4. The chart there is not the week 1 gap chart."""
+    """Weeks 3, 4, and 5. Each one uses only the figures on that page."""
     asked = question.lower()
     if "not connected" in asked:
         return _connection_answer()
@@ -619,6 +681,12 @@ def _later_week_answer(question: str, context: dict[str, Any], *, revealed: bool
         return _owner_answer()
     if "remember" in asked:
         return _remember_answer(context, revealed=revealed)
+    if week_number == 3:
+        return _association_answer(context)
+    if week_number == 4:
+        if context.get("tableau_linked"):
+            return "A Tableau Public chart is linked on this page. The extract is the download on this page."
+        return "Download the extract on this page. A Tableau Public chart is not linked yet."
     if "ready" in asked:
         count = context.get("workbook_rows")
         if count is None:
@@ -631,11 +699,11 @@ def _later_week_answer(question: str, context: dict[str, Any], *, revealed: bool
     if "task" in asked:
         if revealed and "open_tasks" in context:
             count = context["open_tasks"]
-            if week_number == 4:
+            if week_number >= 5:
                 return f"Resolve closes {count} tasks from this visit. The owner's list stays as it is."
             return f"{count} tasks from this visit are still open."
         return "The task count stays hidden until Show me. The spreadsheet is the review list."
-    if week_number >= 4:
+    if week_number >= 5:
         return "Resolve closes only this visit's tasks. The owner's list stays as it is."
     return (
         "This week ranks poor control (patients). "
@@ -662,26 +730,23 @@ def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) 
             "with the rate and the patient counts. Asana and Salesforce tasks opened for this visit "
             "are listed with that spreadsheet."
         )
-    if week_number >= 3 and (
+    if week_number >= 2 and (
         "not connected" in asked.lower() or ("owner" in asked.lower() and "record" in asked.lower())
         or "remember" in asked.lower()
     ):
         return _later_week_answer(asked, context, revealed=revealed, week_number=week_number)
     if _is_next_question(asked) and week_number >= 3:
-        if revealed and "open_tasks" in context:
+        if revealed and "open_tasks" in context and week_number >= 5:
             count = context["open_tasks"]
-            if week_number == 4:
-                return (
-                    f"Resolve closes {count} tasks from this visit. The owner's list stays as it is."
-                )
-            name = (context.get("furthest") or {}).get("name") or "the widest bar"
-            return f"File the work for {name}. {count} tasks from this visit are still open."
-        if week_number == 4:
+            return (
+                f"Resolve closes {count} tasks from this visit. The owner's list stays as it is."
+            )
+        if week_number >= 5:
             return (
                 "The close-out count stays hidden until Show me. "
                 "Resolve closes only this visit's tasks. The owner's list stays as it is."
             )
-        return "The task count stays hidden until Show me. The spreadsheet is the review list."
+        return _later_week_answer(asked, context, revealed=revealed, week_number=week_number)
     if _is_next_question(asked):
         return _next_suggestion(context, revealed=revealed)
     if week_number == 2:
@@ -743,11 +808,9 @@ def _fallback_answer(question: str, context: dict[str, Any], *, revealed: bool) 
             f"The furthest behind is {furthest['name']} at {furthest['rate_percent']} percent, "
             f"{furthest['gap_pp']} points worse."
         )
-    if week_number == 2 and revealed and furthest.get("name"):
-        parts.append(f"Plan: open the work on {furthest['name']}.")
-    if week_number >= 3 and revealed and "open_tasks" in context:
+    if week_number >= 5 and revealed and "open_tasks" in context:
         count = context["open_tasks"]
-        if week_number == 4:
+        if week_number >= 5:
             parts.append(
                 f"{count} tasks from this visit are still open. "
                 "Resolve closes only those. The owner's list stays as it is."
@@ -781,7 +844,8 @@ def _patient_total(bar: dict[str, Any]) -> int | float | None:
 
 
 def _bar_cell(bar: dict[str, Any], *, with_counts: bool) -> str:
-    cell = f"{bar['name']}|{bar['rate_percent']}|{bar['gap_pp']}"
+    name = str(bar["name"]).replace("|", "/").replace(";", ",")
+    cell = f"{name}|{bar['rate_percent']}|{bar['gap_pp']}"
     if with_counts and bar.get("bad_count") is not None:
         cell += (
             f"|good_control_patients={bar['good_count']}"
@@ -860,6 +924,24 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
             )
         elif chart.get("hidden_bars"):
             lines.append("A widest bar is hidden. Do not name it or its gap.")
+        for item in (context.get("severity") or [])[:10]:
+            flags = ",".join(item.get("flags") or []) or "none"
+            lines.append(
+                f"state {item['state']} effect={item['effect']} rate_percent={item['rate_percent']} "
+                f"patients={item['patients']} flags={flags}"
+            )
+        for item in (context.get("associations") or [])[:5]:
+            lines.append(
+                f"association {item['state']} {item['label']} correlation={item['correlation']} "
+                f"centers={item['centers']}"
+            )
+        for item in (context.get("national_associations") or [])[:5]:
+            lines.append(
+                f"national_association {item['label']} correlation={item['correlation']} "
+                f"centers={item['centers']}"
+            )
+        if context.get("association_note"):
+            lines.append(str(context["association_note"]))
         lines.append("name|rate|gap: " + "; ".join(_bar_cell(bar, with_counts=with_counts) for bar in kept))
         return "\n".join(lines)
 
@@ -877,15 +959,24 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
 
 
 def _sentences(text: str) -> list[str]:
-    """Split on sentence ends. A leading 1. or 2) stays with its line."""
+    """Split on sentence ends. Abbreviations such as P.C. and Inc. stay in the name."""
 
     def _hold(match: re.Match[str]) -> str:
         mark = "\u0001" if match.group(4) == "." else "\u0002"
         return f"{match.group(1)}{match.group(2)}{match.group(3)}{mark}"
 
-    protected = re.sub(r"(?m)(^|\n)(\s*)(\d{1,2})([.)])(?=\s)", _hold, text.strip())
+    def _hold_abbrev(match: re.Match[str]) -> str:
+        return match.group(0).replace(".", "\u0003")
+
+    shielded = re.sub(
+        r"\b(?:[A-Z]\.){2,}|\b(?:Inc|Ltd|Corp|Jr|Sr|Dr|Mr|Mrs|Ms)\.",
+        _hold_abbrev,
+        text.strip(),
+        flags=re.IGNORECASE,
+    )
+    protected = re.sub(r"(?m)(^|\n)(\s*)(\d{1,2})([.)])(?=\s)", _hold, shielded)
     parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+", protected) if part.strip()]
-    return [part.replace("\u0001", ".").replace("\u0002", ")") for part in parts]
+    return [part.replace("\u0001", ".").replace("\u0002", ")").replace("\u0003", ".") for part in parts]
 
 
 def _for_figure_check(sentence: str) -> str:
@@ -1121,7 +1212,12 @@ def agent_turn(
 ) -> dict[str, Any]:
     """The model answers the question from the page. Python only supplies figures and checks them."""
     week_number = int(week)
-    hide_worst = week_number == 1
+    if week_number == 2:
+        order, limit = "volume", CHART_LIMIT
+    elif week_number >= 3:
+        order, limit = "none", 0
+    else:
+        order, limit = "gap", CHART_LIMIT
     context = page_context(
         facts,
         rows,
@@ -1129,20 +1225,37 @@ def agent_turn(
         table_rows=table_rows,
         state=state,
         search=search,
-        limit=5 if week_number >= 3 else CHART_LIMIT,
-        hide_worst=hide_worst,
+        limit=limit,
+        hide_worst=False,
+        order=order,
     )
     context["week"] = week_number
-    if week_number >= 3:
+    if week_number == 2:
+        from care_ops_agent.public.analysis import state_severity
+
+        national = facts.get("national_percent")
+        context["severity"] = state_severity(
+            rows or [],
+            direction=str(facts.get("direction") or "lower_better"),
+            national=None if national is None else float(national) / 100.0,
+        )
         context["workbook_rows"] = min(
             CHART_LIMIT,
             sum(1 for row in (rows or []) if row.get("gap_pp") is not None),
         )
-    if week_number >= 3 and revealed:
-        context["open_tasks"] = int(facts.get("open_tasks") or 0)
+        if revealed:
+            context["open_tasks"] = int(facts.get("open_tasks") or 0)
+    if week_number == 3:
+        from care_ops_agent.public.analysis import attribute_effects
+
+        context["associations"] = attribute_effects(rows or [], state=state)[:8]
+        context["national_associations"] = attribute_effects(rows or [])[:8]
+        context["association_note"] = "These are associations, not causes."
     if week_number == 4 and facts.get("tableau_linked") is not None:
         context["tableau_linked"] = int(facts.get("tableau_linked") or 0)
-    if week_number >= 3 and not revealed:
+    if week_number >= 5 and revealed:
+        context["open_tasks"] = int(facts.get("open_tasks") or 0)
+    if week_number >= 5 and not revealed:
         context["plan_note"] = (
             "The task count is hidden. Do not say how many tasks are open or how many Resolve closes."
         )
@@ -1155,7 +1268,7 @@ def agent_turn(
     names.extend(str(bar.get("name") or "") for bar in (context.get("chart") or {}).get("bars") or [])
     context["question_numbers"] = _figures_outside_names(asked, names)
     _attach_stats(context)
-    if week_number >= 3 and "not connected" in asked.lower():
+    if week_number >= 2 and "not connected" in asked.lower():
         return _grounded(_connection_answer(), context, reason=CONNECTION_STATUS)
     answer = _fallback_answer(asked, context, revealed=revealed)
     _system, payload, _size = build_model_prompt(asked, context)
@@ -1165,21 +1278,23 @@ def agent_turn(
     text = _strip_internal(str(model.get("text") or ""))
     if model.get("backend") != "groq":
         return _grounded(answer, context, reason=model.get("fallback_reason"))
-    hide_count = week_number >= 3 and not revealed
+    on_page = str(facts.get("worst_name") or "").strip().lower() in {
+        str(bar.get("name") or "").strip().lower()
+        for bar in (context.get("chart") or {}).get("bars") or []
+    }
+    hide_count = (week_number >= 5 and not revealed) or "open_tasks" not in context
     kept, invented_dropped = _kept_model_text(
         text,
         context,
         facts,
         payload,
-        revealed=revealed or not hide_worst,
+        revealed=revealed or on_page,
         hide_count=hide_count,
     )
     if not kept:
         reason = str(model.get("fallback_reason") or "") or "The hosted model changed a number."
         sentences = _sentences(text)
-        if hide_worst and not revealed and text and _leaks_finding(text, facts):
-            reason = "The hosted model named a hidden place."
-        elif hide_count and text and _leaks_hidden_count(text):
+        if hide_count and text and _leaks_hidden_count(text):
             reason = "The hosted model named a hidden place."
         elif sentences and all(_denies_visible_data(sentence, context) for sentence in sentences):
             reason = "The hosted model skipped the figures on this page."

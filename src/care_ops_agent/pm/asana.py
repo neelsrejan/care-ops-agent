@@ -160,12 +160,49 @@ class LiveAsanaClient:
             payload["due_on"] = task["due_on"]
         if task.get("project_gid"):
             payload["projects"] = [task["project_gid"]]
-        return self._send(
+        created = self._send(
             "POST",
             "/tasks",
             json={"data": payload},
             params={"opt_fields": "gid,name,permalink_url"},
         )["data"]
+        section = str(task.get("section") or "").strip()
+        if section and task.get("project_gid") and created.get("gid"):
+            try:
+                sections = self.ensure_sections(str(task["project_gid"]))
+                section_gid = sections.get(section)
+                if section_gid:
+                    self._send(
+                        "POST",
+                        f"/sections/{section_gid}/addTask",
+                        json={"data": {"task": created["gid"]}},
+                    )
+            except Exception:
+                return created
+        return created
+
+    def ensure_sections(self, project_gid: str) -> dict[str, str]:
+        """Board columns. A missing column is created. Existing columns are left in place."""
+        wanted = ("Problem Identified", "In Progress", "Complete")
+        body = self._send(
+            "GET",
+            f"/projects/{project_gid}/sections",
+            params={"opt_fields": "name,gid", "limit": 100},
+        )
+        rows = body.get("data") or []
+        if isinstance(rows, dict):
+            rows = [rows]
+        found = {str(row.get("name") or ""): str(row.get("gid") or "") for row in rows}
+        for name in wanted:
+            if found.get(name):
+                continue
+            created = self._send(
+                "POST",
+                f"/projects/{project_gid}/sections",
+                json={"data": {"name": name}},
+            ).get("data") or {}
+            found[name] = str(created.get("gid") or "")
+        return found
 
     def complete_task(self, gid: str) -> dict[str, Any]:
         return self._send(
@@ -196,10 +233,13 @@ def asana_client_from_env(folder: Path) -> OfflineAsanaClient | LiveAsanaClient:
 
 
 def project_url(project: dict[str, Any]) -> str:
+    """Board view. A list permalink is rewritten so the link opens the columns."""
     permalink = str(project.get("permalink_url") or "").strip()
+    if permalink.endswith("/list"):
+        permalink = permalink[: -len("/list")] + "/board"
     if permalink:
         return permalink
-    return f"https://app.asana.com/0/{project['gid']}/list"
+    return f"https://app.asana.com/0/{project['gid']}/board"
 
 
 def seed_plan(client: Any, tasks: list[dict[str, Any]], name: str = PROJECT_NAME) -> dict[str, Any]:

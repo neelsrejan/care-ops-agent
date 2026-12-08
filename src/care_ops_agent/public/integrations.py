@@ -110,6 +110,26 @@ def tableau_url() -> str:
     return os.environ[TABLEAU_VAR].strip()
 
 
+def configured_tableau_url() -> str:
+    """The public viz link, or an empty string when it is not set."""
+    if _tableau_problem():
+        return ""
+    return os.environ[TABLEAU_VAR].strip()
+
+
+def tableau_embed_url(url: str) -> str:
+    """The same viz in a form an iframe can show."""
+    text = str(url or "").strip()
+    marker = "/viz/"
+    if marker in text:
+        tail = text.split(marker, 1)[1].split("?", 1)[0].strip("/")
+        return f"https://public.tableau.com/views/{tail}?:embed=y&:showVizHome=no"
+    if "/views/" in text:
+        base = text.split("?", 1)[0]
+        return base + "?:embed=y&:showVizHome=no"
+    return text
+
+
 def asana_status(visit_id: str = "") -> dict[str, Any]:
     """Read the Care-gap work plan. Does not create a project or a task."""
     missing = _missing(("ASANA_ACCESS_TOKEN", "ASANA_WORKSPACE_GID"), live_flag="ASANA_BACKEND")

@@ -28,6 +28,34 @@ def _write(path: Path, rows: list[dict[str, Any]]) -> Path:
     return path
 
 
+def public_gap_extract(rows: list[dict[str, Any]], *, measure: str, direction: str) -> str:
+    """CSV a Tableau Public workbook can chart. One scalar per cell, from the page rows."""
+    from care_ops_agent.public.walkthrough import split_counts
+
+    header = (
+        "name,state,rate_percent,gap_points,patients_on_measure,"
+        "patients_off_measure,patients_in_measure,measure"
+    )
+    lines = [header]
+    for row in rows:
+        if row.get("gap_pp") is None and row.get("rate") is None:
+            continue
+        rate = row.get("rate")
+        percent = "" if rate is None else f"{float(rate) * 100:.1f}"
+        gap = "" if row.get("gap_pp") is None else f"{float(row['gap_pp']):.1f}"
+        good, bad = split_counts(row.get("numerator"), row.get("denominator"), direction)
+        denominator = row.get("denominator")
+        den = "" if denominator is None else str(int(float(denominator)))
+        name = str(row.get("entity_name") or row.get("name") or "").replace('"', "'")
+        state = str(row.get("state") or "").replace('"', "'")
+        measure_name = str(measure or "").replace('"', "'")
+        lines.append(
+            f'"{name}","{state}",{percent},{gap},{"" if good is None else good},'
+            f'{"" if bad is None else bad},{den},"{measure_name}"'
+        )
+    return "\n".join(lines) + "\n"
+
+
 def care_gap_weekly(results: pd.DataFrame) -> list[dict[str, Any]]:
     rows = []
     grouped = results.groupby(["week", "partner_id", "clinic", "measure"], sort=True)

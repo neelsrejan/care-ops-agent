@@ -43,9 +43,75 @@ def visitor_connections_note() -> str:
 
 def tableau_unlinked_message() -> str:
     return (
-        "A Tableau Public chart is not linked in this demo. "
-        "When the owner adds a public Tableau link, it opens here."
+        "Download the extract on this page. "
+        "When a Tableau Public chart is linked, it opens here."
     )
+
+
+def carried_forward(
+    name: str,
+    state: str,
+    rate_percent: str,
+    gap_pp: int | float,
+    good: int | float | None,
+    bad: int | float | None,
+    locations: int,
+    with_rate: int,
+) -> str:
+    """Week 1's widest gap, still on the week 2 page, with the patient counts."""
+    where = f" in {state}" if str(state or "").strip() else ""
+    counts = ""
+    if good is not None and bad is not None:
+        counts = f", {bad} poor control (patients) and {good} good control (patients)"
+    place = "location" if int(locations) == 1 else "locations"
+    rate_verb = "has" if int(with_rate) == 1 else "have"
+    return (
+        f"Carried forward from week 1: {name}{where} is still the widest gap"
+        f"{counts}, at {rate_percent} percent, {gap_pp} points worse than the national rate. "
+        f"This file has {locations} {place}, and {with_rate} {rate_verb} a rate."
+    )
+
+
+def volume_insight(
+    gap_name: str,
+    volume_name: str,
+    volume_bad: int | float | None,
+    volume_rate: str,
+) -> str:
+    """Week 3 ranks people, which is a different question from week 1's percentage."""
+    if not volume_name or volume_bad is None:
+        return (
+            "What's new: this week turns the widest gaps into a work list. "
+            "The spreadsheet is the list of places to open."
+        )
+    if gap_name == volume_name:
+        return (
+            f"What's new: {volume_name} is both the widest percentage gap and the largest number "
+            f"of poor control (patients), {volume_bad} at {volume_rate} percent. "
+            "Week 1 ranked the percentage. This week ranks the people."
+        )
+    return (
+        f"What's new: week 1 ranked {gap_name} first by percentage points. "
+        f"The most poor control (patients) are at {volume_name}: {volume_bad} "
+        f"at {volume_rate} percent. The widest gap is not the largest caseload."
+    )
+
+
+def work_products_sentence(row_count: int) -> str:
+    count = int(row_count)
+    gaps = "gap" if count == 1 else "gaps"
+    return (
+        f"Work products for this visit: the review spreadsheet has the {count} widest {gaps}, "
+        "with the rate and the patient counts. Asana and Salesforce tasks opened here "
+        "are listed with that spreadsheet."
+    )
+
+
+def closeout_sentence(summary: str) -> str:
+    text = str(summary or "").strip()
+    if not text:
+        text = "No tasks from this visit were closed. The owner's original list was left as it is."
+    return f"Close-out. {text} Back to week 1."
 
 
 def visitor_data_message() -> str:

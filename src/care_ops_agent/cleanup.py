@@ -6,7 +6,7 @@ import os
 import sys
 from datetime import date, datetime
 
-from care_ops_agent.act import asana_ready, cleanup_records, seed_keys
+from care_ops_agent.act import asana_ready, cleanup_records, salesforce_ready, seed_keys
 from care_ops_agent.visits import Tracked, VisitError, session_of_name
 
 
@@ -24,6 +24,34 @@ def _asana_records(client: object, project_gid: str) -> list[Tracked]:
             name,
             session_of_name(name),
             created_on,
+            seed=False,
+        ))
+    return rows
+
+
+def _created_day(value: str) -> date | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    text = text.replace("Z", "+00:00")
+    if len(text) >= 5 and text[-5] in "+-" and text[-3] != ":":
+        text = text[:-2] + ":" + text[-2:]
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError:
+        return None
+
+
+def _salesforce_records(client: object) -> list[Tracked]:
+    rows = []
+    for task in client.list_open_tasks():
+        subject = str(task.get("Subject") or "")
+        rows.append(Tracked(
+            "salesforce",
+            str(task.get("Id") or ""),
+            subject,
+            session_of_name(subject),
+            _created_day(str(task.get("CreatedDate") or "")),
             seed=False,
         ))
     return rows
@@ -58,7 +86,31 @@ def run_cleanup(today: date | None = None) -> str:
                 lines.append(f"Asana records closed: {closed}. Project {project_url(project)}.")
     else:
         lines.append("Asana is not connected. Nothing was closed.")
-    lines.append("Salesforce is not queried. This run does not list Tasks.")
+    if salesforce_ready():
+        from care_ops_agent.crm.client import LiveSalesforceClient
+
+        client = LiveSalesforceClient(
+            username=os.environ["SF_USERNAME"].strip(),
+            password=os.environ["SF_PASSWORD"].strip(),
+            security_token=os.environ["SF_SECURITY_TOKEN"].strip(),
+            client_id=os.environ["SF_CLIENT_ID"].strip(),
+            client_secret=os.environ["SF_CLIENT_SECRET"].strip(),
+            login_url=os.environ.get("SF_LOGIN_URL", "https://login.salesforce.com").strip()
+            or "https://login.salesforce.com",
+        )
+        try:
+            closed = cleanup_records(
+                _salesforce_records(client),
+                today=today,
+                allow_keys=seed_keys(os.environ.get("SF_SEED_IDS", "")),
+                client=client,
+            )
+        except VisitError as exc:
+            lines.append(str(exc))
+        else:
+            lines.append(f"Salesforce records closed: {closed}.")
+    else:
+        lines.append("Salesforce is not connected. Nothing was closed.")
     return "\n".join(lines)
 
 

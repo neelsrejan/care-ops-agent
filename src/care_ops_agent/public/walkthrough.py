@@ -359,6 +359,27 @@ def _show_count(value: float | None) -> int | float | None:
     return round(float(value), 1)
 
 
+def split_counts(numerator: Any, denominator: Any, direction: str) -> tuple[int | float | None, int | float | None]:
+    """Patients on the measure and patients off it.
+
+    ``lower_better`` counts the numerator as off the measure (poor control).
+    ``higher_better`` counts the numerator as on the measure. A file with no
+    counts returns ``(None, None)``.
+    """
+    if numerator is None or denominator is None or direction not in {"lower_better", "higher_better"}:
+        return None, None
+    try:
+        num = float(numerator)
+        den = float(denominator)
+    except (TypeError, ValueError):
+        return None, None
+    if direction == "lower_better":
+        good, bad = den - num, num
+    else:
+        good, bad = num, den - num
+    return _show_count(good), _show_count(bad)
+
+
 def _percent_number(rate: float | None) -> float | None:
     if rate is None:
         return None

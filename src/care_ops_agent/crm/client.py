@@ -96,19 +96,28 @@ class LiveSalesforceClient:
         self._access_token = body["access_token"]
         return {"instance_url": self.instance_url}
 
-    def query(self, soql: str) -> dict[str, Any]:
-        import httpx
+    def task_url(self, record_id: str) -> str:
+        if not record_id or not self.instance_url:
+            return ""
+        return f"{self.instance_url}/lightning/r/Task/{record_id}/view"
 
+    def query(self, soql: str) -> dict[str, Any]:
         if not self._access_token:
             self.login()
-        response = httpx.get(
+        return self._send(
+            "GET",
             f"{self.instance_url}/services/data/v60.0/query",
             params={"q": soql},
             headers={"Authorization": f"Bearer {self._access_token}"},
-            timeout=30.0,
         )
-        response.raise_for_status()
-        return response.json()
+
+    def list_open_tasks(self) -> list[dict[str, Any]]:
+        """Open tasks for the weekly clean. The caller decides which ones this visit owns."""
+        body = self.query(
+            "SELECT Id, Subject, CreatedDate FROM Task "
+            "WHERE IsClosed = false ORDER BY CreatedDate ASC LIMIT 200"
+        )
+        return list(body.get("records") or [])
 
     def create_task(self, subject: str) -> dict[str, Any]:
         if not self._access_token:
@@ -119,7 +128,8 @@ class LiveSalesforceClient:
             headers={"Authorization": f"Bearer {self._access_token}"},
             json={"Subject": subject, "Status": "Not Started", "Priority": "Normal"},
         )
-        return {"id": body.get("id") or "", "success": bool(body.get("success"))}
+        record_id = str(body.get("id") or "")
+        return {"id": record_id, "success": bool(body.get("success")), "url": self.task_url(record_id)}
 
     def get_task(self, record_id: str) -> dict[str, Any]:
         if not self._access_token:

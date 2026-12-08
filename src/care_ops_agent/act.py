@@ -32,7 +32,10 @@ def open_asana(visit: Visit, ledger: Ledger, client: object, project_gid: str, t
     if not key or key in allow_keys:
         raise VisitError("seed", "Asana returned a record this visit cannot claim.")
     note_create(ledger)
-    return Tracked("asana", key, name, visit.id, date.today(), seed=False)
+    url = str(created.get("permalink_url") or "").strip()
+    if not url.startswith("https://"):
+        url = f"https://app.asana.com/0/{project_gid}/{key}"
+    return Tracked("asana", key, name, visit.id, date.today(), seed=False, url=url)
 
 
 def open_salesforce(visit: Visit, ledger: Ledger, client: object, title: str, allow_keys: set[str]) -> Tracked:
@@ -43,7 +46,10 @@ def open_salesforce(visit: Visit, ledger: Ledger, client: object, title: str, al
     if not key or key in allow_keys:
         raise VisitError("seed", "Salesforce returned a record this visit cannot claim.")
     note_create(ledger)
-    return Tracked("salesforce", key, name, visit.id, date.today(), seed=False)
+    url = str(created.get("url") or "").strip()
+    if not url.startswith("https://"):
+        url = ""
+    return Tracked("salesforce", key, name, visit.id, date.today(), seed=False, url=url)
 
 
 def close_one(

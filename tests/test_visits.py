@@ -166,12 +166,39 @@ def test_read_plan_hides_other_visits():
     assert status["complete_count"] == 0
 
 
+def test_salesforce_create_returns_the_task_link():
+    transport = FakeSalesforce()
+    client = LiveSalesforceClient("user", "pass", "token", "id", "secret", transport=transport)
+    created = client.create_task("[v:abc] Review")
+    assert created["id"] == "00T1"
+    assert created["url"] == "https://example.my.salesforce.com/lightning/r/Task/00T1/view"
+
+
+def test_salesforce_cleanup_keeps_seeds_and_fresh_tasks():
+    from care_ops_agent.cleanup import _salesforce_records
+    from care_ops_agent.visits import select_cleanup
+
+    class Listing:
+        def list_open_tasks(self):
+            return [
+                {"Id": "seed", "Subject": "[v:owner] Charter", "CreatedDate": "2026-11-01T00:00:00.000+0000"},
+                {"Id": "old", "Subject": "[v:abc] Review", "CreatedDate": "2026-11-01T00:00:00.000Z"},
+                {"Id": "fresh", "Subject": "[v:abc] Today", "CreatedDate": "2026-12-07T00:00:00.000Z"},
+            ]
+
+    records = _salesforce_records(Listing())
+    assert [row.key for row in records] == ["seed", "old", "fresh"]
+    chosen = select_cleanup(records, today=date(2026, 12, 8), allow_keys={"seed"})
+    assert [row.key for row in chosen] == ["old"]
+
+
 def test_asana_client_uses_the_fake_transport_and_policy():
     transport = FakeAsana()
     client = LiveAsanaClient("token", "workspace", transport=transport)
     record = open_asana(Visit("abc"), Ledger(), client, "proj", "Review diabetes", set())
     assert record.key == "9001"
     assert record.session_id == "abc"
+    assert record.url == "https://app.asana.com/0/1/9001"
     assert transport.sent[0][0] == "POST"
     close_one(record, Visit("abc"), Ledger(day_creates=DAILY_CAP), client, resolve=True)
     assert [row[0] for row in transport.sent].count("PUT") == 1

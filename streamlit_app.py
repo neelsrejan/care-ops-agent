@@ -135,7 +135,15 @@ def _percent(rate: float | None) -> str:
 # it into this run's session state, which keeps the value. source_id and
 # measure_id are the free-explore query boxes. slice_state and the gap bounds
 # are the filters, drawn on week 1 and on the slice step.
-_KEPT_WIDGET_KEYS = ("source_id", "measure_id", "slice_state", "slice_search", "slice_gap_low", "slice_gap_high")
+_KEPT_WIDGET_KEYS = (
+    "source_id",
+    "measure_id",
+    "slice_state",
+    "slice_search",
+    "slice_gap_low",
+    "slice_gap_high",
+    "association_state",
+)
 
 
 def _init_state() -> None:
@@ -153,6 +161,7 @@ def _init_state() -> None:
     st.session_state.setdefault("slice_search", "")
     st.session_state.setdefault("slice_gap_low", "")
     st.session_state.setdefault("slice_gap_high", "")
+    st.session_state.setdefault("association_state", "All US")
     st.session_state.setdefault("week", 1)
     st.session_state.setdefault("shown_week", 0)
     st.session_state.setdefault("banner", "")
@@ -1215,32 +1224,54 @@ def _render_patient_week(view: dict) -> None:
     _render_closed_links()
 
 
+def _selected_association_state() -> str:
+    chosen = str(st.session_state.get("association_state") or "All US").strip()
+    if chosen.casefold() in {"", "all", "all us", "us"}:
+        return ""
+    return chosen.upper()
+
+
+def _association_table(effects: list[dict]) -> None:
+    frame = pd.DataFrame(effects)
+    order = [column for column in ("label", "correlation", "strength", "centers", "state") if column in frame.columns]
+    st.dataframe(frame[order], width="stretch", hide_index=True)
+
+
 def _render_attribute_week(view: dict) -> None:
+    from care_ops_agent.public.analysis import CORRELATION_NOTE
+
     rows = view["rows"]
-    state = str(st.session_state.get("slice_state") or "").strip().upper()
-    if state in {"", "ALL"}:
-        state = ""
+    codes = sorted({
+        str(row.get("state") or "").strip().upper()
+        for row in rows
+        if str(row.get("state") or "").strip()
+    })
+    options = ["All US", *codes]
+    if str(st.session_state.get("association_state") or "All US") not in options:
+        st.session_state.association_state = "All US"
+    st.selectbox("State", options, key="association_state")
+    state = _selected_association_state()
     st.write("These figures are associations. They are not causes.")
     st.write(
         "Rural or urban is the service-area population. "
         "Location type is permanent, seasonal, or mobile, which is a different fact."
     )
-    local = attribute_effects(rows, state=state)
-    national = attribute_effects(rows)
-    if not local and not national:
-        st.write("Center attributes are not loaded, so this page cannot rank them yet.")
-        return
+    st.write(CORRELATION_NOTE)
+    effects = attribute_effects(rows, state=state)
     if state:
         st.subheader(f"Associations in {state}")
-        if local:
-            st.dataframe(pd.DataFrame(local), width="stretch", hide_index=True)
-        else:
-            st.write(f"{state} does not have enough centers with this attribute to rank an effect.")
-    st.subheader("Associations across states")
-    if national:
-        st.dataframe(pd.DataFrame(national), width="stretch", hide_index=True)
     else:
+        st.subheader("Associations for all US")
+    if effects:
+        _association_table(effects)
+        return
+    loaded = any(row.get("attributes") for row in rows)
+    if state and loaded:
+        st.write(f"{state} does not have enough centers with this attribute to rank an effect.")
+    elif loaded:
         st.write("There are not enough centers to rank a national association.")
+    else:
+        st.write("Center attributes are not loaded, so this page cannot rank them yet.")
 
 
 def _render_tableau_week(view: dict) -> None:
@@ -1528,12 +1559,31 @@ def _render_week_one() -> None:
         st.rerun()
 
 
+def _scroll_to_top(week: int) -> None:
+    """A new week mounts a new frame, and that frame scrolls the parent to the top."""
+    st.components.v1.html(
+        (
+            f'<div id="week-scroll" data-week="{int(week)}"></div>'
+            "<script>"
+            "var parentWindow = window.parent;"
+            "parentWindow.scrollTo(0, 0);"
+            "var main = parentWindow.document.querySelector('section.main');"
+            "if (main) main.scrollTop = 0;"
+            "</script>"
+        ),
+        height=0,
+        width=0,
+    )
+
+
 def _render_weeks() -> None:
     if st.session_state.finished:
+        _scroll_to_top(0)
         _render_finish()
         return
     week = min(max(int(st.session_state.week), 1), 5)
     st.session_state.week = week
+    _scroll_to_top(week)
     if week == 1:
         _render_week_one()
         return
@@ -1553,13 +1603,15 @@ def _render_weeks() -> None:
         view = None
     else:
         _render_week_body(week, view)
-        _render_week1_talk(view, shown=shown, week=week)
+        talk_state = _selected_association_state() if week == 3 else ""
+        _render_week1_talk(view, shown=shown, week=week, state=talk_state)
     if view is not None and st.button(spec.show_label, type="primary", key=f"show-{week}", disabled=shown):
         if week == 5:
             _return_to_week_one()
             return
         with st.spinner("The agent is reading this week's counts."):
-            result = _week_reply(view, week, spec.show_label, revealed=True)
+            reply_state = _selected_association_state() if week == 3 else ""
+            result = _week_reply(view, week, spec.show_label, revealed=True, state=reply_state)
         st.session_state.last_reply = {"week": week, "user_text": "Show me", "shown": True, **result}
         st.session_state.shown_week = max(int(st.session_state.shown_week), week)
         st.rerun()

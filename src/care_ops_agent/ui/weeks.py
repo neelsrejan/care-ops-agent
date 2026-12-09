@@ -47,8 +47,8 @@ WEEKS: tuple[Week, ...] = (
     Week(
         3,
         "Compare attributes",
-        "For a state, which center attribute lines up with the wider gaps: race and ethnicity, "
-        "age, income, payer, staffing, or rural and urban. "
+        "Choose all US, or one state. The table shows which center attribute lines up with "
+        "the wider gaps: race and ethnicity, age, income, payer, staffing, or rural and urban. "
         "The ranking is an association. It is not a cause.",
         "Show me the associations",
         "Next: Open Tableau",

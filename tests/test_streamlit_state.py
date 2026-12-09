@@ -202,7 +202,7 @@ def test_four_weeks_keep_filters_and_do_not_show_paths(monkeypatch):
     app = _click(app, "Next: Compare attributes")
     assert "Week 3 of 5" in _visible(app)
     assert "Asana isn't connected in this demo" not in _visible(app)
-    _assert_no_menus(app)
+    assert [item.label for item in app.selectbox] == ["State"]
     assert app.session_state["slice_state"] == "TX"
     assert app.session_state["slice_gap_low"] == "10"
 
@@ -634,3 +634,126 @@ def test_typed_insight_reveals_only_on_a_match():
     assert app.session_state["shown_week"] == 0
     assert "The furthest behind is" not in again
     assert "still hidden" not in again
+
+
+def _scroll_srcdocs(app) -> list[str]:
+    found = []
+    for node in app.main:
+        srcdoc = str(getattr(node, "srcdoc", "") or "")
+        if "week-scroll" in srcdoc and "scrollTo" in srcdoc:
+            found.append(srcdoc)
+    return found
+
+
+def _script(rows):
+    import streamlit as st
+    import streamlit_app as app
+
+    view = {
+        "direction": "lower_better",
+        "note": {"text": "Numeric note.", "fidelity": {"ok": True}, "backend": "deterministic"},
+        "rows": rows,
+        "summary": {
+            "n_entities": len(rows),
+            "n_with_rate": len(rows),
+            "n_worse": len(rows),
+            "threshold_pp": 5,
+            "comparator": 0.3,
+            "pooled_numerator": 100,
+            "pooled_denominator": 400,
+            "direction": "lower_better",
+        },
+        "definition": {
+            "measure_label": "Diabetes poor control",
+            "source_label": "HRSA UDS health centers",
+            "year": 2025,
+        },
+        "source": {},
+    }
+    app._load_view = lambda: (view, None)
+    st.session_state.visit_id = "visit"
+    app._init_state()
+    app._render_weeks()
+
+
+def test_week_change_renders_a_scroll_to_the_top():
+    """Each week mounts its own scroll frame, so next and back start at the top."""
+    from streamlit.testing.v1 import AppTest
+
+    rows = [{
+        "entity_name": "Cedar Clinic",
+        "entity_id": "1",
+        "state": "TX",
+        "gap_pp": 12.5,
+        "rate": 0.4,
+        "numerator": 30,
+        "denominator": 50,
+        "worse": True,
+        "status": "",
+    }]
+    app = _run(AppTest.from_function(_script, default_timeout=30, args=(rows,)))
+    assert 'data-week="1"' in _scroll_srcdocs(app)[0]
+    app = _click(app, "Show me the gaps")
+    assert 'data-week="1"' in _scroll_srcdocs(app)[0]
+    app = _click(app, "Next: Rank patients")
+    assert "Week 2 of 5" in _visible(app)
+    assert 'data-week="2"' in _scroll_srcdocs(app)[0]
+    assert 'data-week="1"' not in _scroll_srcdocs(app)[0]
+    app = _click(app, "Back")
+    assert "Week 1 of 5" in _visible(app)
+    assert 'data-week="1"' in _scroll_srcdocs(app)[0]
+
+
+def test_week_3_state_selector_recomputes_the_correlation_table():
+    """All US is the default. Choosing a state replaces the table with that state's correlations."""
+    from streamlit.testing.v1 import AppTest
+
+    rows = []
+    for index in range(8):
+        gap = 4.0 + index
+        rows.append({
+            "entity_name": f"Texas {index}",
+            "entity_id": f"t{index}",
+            "state": "TX",
+            "gap_pp": gap,
+            "rate": 0.4,
+            "numerator": 20,
+            "denominator": 50,
+            "worse": True,
+            "status": "",
+            "attributes": {"pct_uninsured": float(gap), "pct_medicaid": 15.0},
+        })
+        rows.append({
+            "entity_name": f"California {index}",
+            "entity_id": f"c{index}",
+            "state": "CA",
+            "gap_pp": gap,
+            "rate": 0.4,
+            "numerator": 20,
+            "denominator": 50,
+            "worse": True,
+            "status": "",
+            "attributes": {"pct_uninsured": 15.0, "pct_medicaid": float(gap)},
+        })
+    app = _run(AppTest.from_function(_script, default_timeout=30, args=(rows,)))
+    app = _click(app, "Show me the gaps")
+    app = _click(app, "Next: Rank patients")
+    app = _click(app, "Show me the patient ranking")
+    app = _click(app, "Next: Compare attributes")
+    shown = _visible(app)
+    assert "Associations for all US" in shown
+    assert "both rise together" in shown
+    assert "0.2 is moderate" in shown
+    frame = app.dataframe[0].value
+    assert set(frame["state"]) == {"US"}
+    assert "strength" in frame.columns
+    assert set(frame["strength"]) <= {"low", "moderate", "strong"}
+    app.selectbox[0].select("CA")
+    app = _run(app)
+    chosen = _visible(app)
+    assert "Associations in CA" in chosen
+    assert "Associations for all US" not in chosen
+    table = app.dataframe[0].value
+    assert set(table["state"]) == {"CA"}
+    assert table.iloc[0]["label"] == "Medicaid"
+    assert table.iloc[0]["strength"] == "strong"

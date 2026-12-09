@@ -11,6 +11,13 @@ from care_ops_agent.metrics.rates import wilson_interval
 # Prior patients for the shrinkage. A state with this many patients is pulled halfway to the national rate.
 _PRIOR_N = 100.0
 _MIN_ASSOCIATION = 8
+CORRELATION_NOTE = (
+    "A positive correlation means both rise together. "
+    "A negative correlation means one rises as the other falls. "
+    "Strength is the absolute value: 0 to 0.2 is low, 0.2 to 0.6 is moderate, "
+    "and 0.6 to 1.0 is strong. A value on a boundary takes the stronger label, "
+    "so 0.2 is moderate and 0.6 is strong."
+)
 
 ATTRIBUTE_FIELDS = (
     ("pct_uninsured", "Uninsured"),
@@ -135,6 +142,16 @@ def _weighted_correlation(pairs: list[tuple[float, float, float]]) -> float | No
     return cov / math.sqrt(var_x * var_y)
 
 
+def correlation_strength(value: float) -> str:
+    """Bucket |correlation|. 0.2 is moderate and 0.6 is strong."""
+    magnitude = abs(float(value))
+    if magnitude < 0.2:
+        return "low"
+    if magnitude < 0.6:
+        return "moderate"
+    return "strong"
+
+
 def _attribute_value(row: dict[str, Any], key: str) -> float | None:
     attrs = row.get("attributes") or {}
     value = attrs.get(key)
@@ -167,10 +184,12 @@ def attribute_effects(rows: list[dict[str, Any]], *, state: str = "") -> list[di
         correlation = _weighted_correlation(pairs)
         if correlation is None:
             continue
+        rounded = round(correlation, 3)
         effects.append({
             "attribute": key,
             "label": label,
-            "correlation": round(correlation, 3),
+            "correlation": rounded,
+            "strength": correlation_strength(rounded),
             "centers": len(pairs),
             "state": state or "US",
         })

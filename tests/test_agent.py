@@ -1393,3 +1393,86 @@ def test_week_2_severity_reply_uses_the_page_context(monkeypatch):
     assert "77.7" not in dropped["text"]
     assert str(lead["effect"]) in dropped["text"]
     assert dropped["fallback_reason"] == PARTIAL_FIGURE
+
+
+def test_week_3_selected_state_is_the_only_association_context(monkeypatch):
+    """A chosen state is the association block. All US stays the national block."""
+    monkeypatch.setenv("LLM_BACKEND", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key-value")
+    rows = []
+    for index in range(8):
+        gap = 4.0 + index
+        rows.append({
+            "entity_name": f"Texas {index}",
+            "state": "TX",
+            "gap_pp": gap,
+            "rate": 0.4,
+            "numerator": 20,
+            "denominator": 50,
+            "attributes": {"pct_uninsured": float(gap), "pct_medicaid": 15.0},
+        })
+        rows.append({
+            "entity_name": f"California {index}",
+            "state": "CA",
+            "gap_pp": gap,
+            "rate": 0.4,
+            "numerator": 20,
+            "denominator": 50,
+            "attributes": {"pct_uninsured": 15.0, "pct_medicaid": float(gap)},
+        })
+    facts = agent_facts(
+        3,
+        {"n_entities": 16, "n_with_rate": 16, "n_worse": 8, "threshold_pp": 5, "comparator": 0.3},
+        rows,
+        {"source_label": "HRSA UDS health centers", "year": 2025},
+        open_tasks=0,
+    )
+    facts["direction"] = "lower_better"
+    from care_ops_agent.public.analysis import attribute_effects
+
+    lead = attribute_effects(rows, state="CA")[0]
+    national_lead = attribute_effects(rows)[0]
+    seen = {}
+
+    def complete(api_key, model, system, user):
+        seen["user"] = user
+        if "scope=CA" in user:
+            return (
+                f"In CA, {lead['label']} has correlation {lead['correlation']} "
+                f"and the strength is {lead['strength']} across {lead['centers']} centers."
+            )
+        return (
+            f"Across the US, {national_lead['label']} has correlation {national_lead['correlation']} "
+            f"and the strength is {national_lead['strength']} across {national_lead['centers']} centers."
+        )
+
+    monkeypatch.setattr("care_ops_agent.llm._groq_complete", complete)
+    result = agent_turn(
+        3,
+        facts,
+        "Which attribute is most associated with the gap?",
+        revealed=True,
+        rows=rows,
+        state="CA",
+    )
+    assert "scope=CA" in seen["user"]
+    assert "Medicaid" in seen["user"]
+    assert "strength=strong" in seen["user"]
+    assert "scope=US" not in seen["user"]
+    assert "scope=TX" not in seen["user"]
+    assert "Uninsured" not in seen["user"]
+    assert "In CA, Medicaid" in result["text"]
+    assert lead["strength"] in result["text"]
+    assert str(lead["correlation"]) in result["text"]
+
+    national = agent_turn(
+        3,
+        facts,
+        "Which attribute is most associated with the gap?",
+        revealed=True,
+        rows=rows,
+        state="All US",
+    )
+    assert "scope=US" in seen["user"]
+    assert "scope=CA" not in seen["user"]
+    assert national["text"].startswith("Across the US")

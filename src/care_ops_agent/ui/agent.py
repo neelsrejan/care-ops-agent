@@ -70,7 +70,7 @@ def example_prompts(week: int) -> list[str]:
         3: [
             "Which attribute is most associated with the gap?",
             "Is that a cause?",
-            "What shows up across states?",
+            "What shows up for this selection?",
         ],
         4: [
             "What is in the Tableau extract?",
@@ -663,26 +663,23 @@ def _week_two_answer(question: str, context: dict[str, Any]) -> str:
 
 
 def _association_answer(context: dict[str, Any]) -> str:
+    from care_ops_agent.public.analysis import CORRELATION_NOTE, correlation_strength
+
     rows = list(context.get("associations") or [])
-    national = list(context.get("national_associations") or [])
-    if not rows and not national:
+    if not rows:
         return (
             "Center attributes are not loaded, so this page cannot rank them. "
             "An association is not a cause."
         )
-    lead = (rows or national)[0]
-    where = lead.get("state") or "US"
-    text = (
-        f"In {where}, {lead['label']} has the strongest association with the gap, "
-        f"correlation {lead['correlation']} across {lead['centers']} centers. "
-        "This is an association, not a cause."
+    lead = rows[0]
+    scope = str(lead.get("state") or "US")
+    where = "Across the US" if scope == "US" else f"In {scope}"
+    strength = str(lead.get("strength") or correlation_strength(float(lead["correlation"])))
+    return (
+        f"{where}, {lead['label']} has the strongest association with the gap, "
+        f"correlation {lead['correlation']} ({strength}) across {lead['centers']} centers. "
+        f"{CORRELATION_NOTE} This is an association, not a cause."
     )
-    if national and (not rows or national[0]["attribute"] != lead.get("attribute")):
-        top = national[0]
-        text += (
-            f" Across states, {top['label']} leads, correlation {top['correlation']}."
-        )
-    return text
 
 
 def _later_week_answer(question: str, context: dict[str, Any], *, revealed: bool, week_number: int) -> str:
@@ -951,12 +948,8 @@ def build_model_prompt(question: str, context: dict[str, Any]) -> tuple[str, str
                 )
         for item in (context.get("associations") or [])[:5]:
             lines.append(
-                f"association {item['state']} {item['label']} correlation={item['correlation']} "
-                f"centers={item['centers']}"
-            )
-        for item in (context.get("national_associations") or [])[:5]:
-            lines.append(
-                f"national_association {item['label']} correlation={item['correlation']} "
+                f"association scope={item.get('state') or 'US'} {item['label']} "
+                f"correlation={item['correlation']} strength={item.get('strength')} "
                 f"centers={item['centers']}"
             )
         if context.get("association_note"):
@@ -1288,11 +1281,13 @@ def agent_turn(
         if revealed:
             context["open_tasks"] = int(facts.get("open_tasks") or 0)
     if week_number == 3:
-        from care_ops_agent.public.analysis import attribute_effects
+        from care_ops_agent.public.analysis import CORRELATION_NOTE, attribute_effects
 
-        context["associations"] = attribute_effects(rows or [], state=state)[:8]
-        context["national_associations"] = attribute_effects(rows or [])[:8]
-        context["association_note"] = "These are associations, not causes."
+        chosen = str(state or "").strip().upper()
+        if chosen in {"", "ALL", "US", "ALL US"}:
+            chosen = ""
+        context["associations"] = attribute_effects(rows or [], state=chosen)[:8]
+        context["association_note"] = f"{CORRELATION_NOTE} These are associations, not causes."
     if week_number == 4 and facts.get("tableau_linked") is not None:
         context["tableau_linked"] = int(facts.get("tableau_linked") or 0)
     if week_number >= 5 and revealed:

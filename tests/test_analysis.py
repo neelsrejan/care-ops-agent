@@ -1,6 +1,6 @@
 """Severity uses a shrunk effect size. Association is weighted and is not causal."""
 
-from care_ops_agent.public.analysis import attribute_effects, state_severity
+from care_ops_agent.public.analysis import attribute_effects, correlation_strength, state_severity
 
 
 def _row(state, numerator, denominator, **attrs):
@@ -33,6 +33,15 @@ def test_severity_shrinks_a_small_state_and_flags_it():
     assert "anova" not in str(ranked).lower()
 
 
+def test_correlation_strength_uses_absolute_value_buckets():
+    assert correlation_strength(0.0) == "low"
+    assert correlation_strength(-0.199) == "low"
+    assert correlation_strength(0.2) == "moderate"
+    assert correlation_strength(-0.599) == "moderate"
+    assert correlation_strength(0.6) == "strong"
+    assert correlation_strength(-1.0) == "strong"
+
+
 def test_association_ranks_by_weighted_correlation_not_a_raw_count():
     rows = []
     for index in range(10):
@@ -48,6 +57,8 @@ def test_association_ranks_by_weighted_correlation_not_a_raw_count():
     effects = attribute_effects(rows, state="TX")
     assert effects[0]["attribute"] == "pct_uninsured"
     assert effects[0]["correlation"] > 0.9
+    assert effects[0]["strength"] == "strong"
+    assert effects[0]["state"] == "TX"
     assert attribute_effects(rows[:3], state="TX") == []
     national = attribute_effects(rows)
     assert national[0]["state"] == "US"

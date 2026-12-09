@@ -172,9 +172,234 @@ def _prompt_words() -> set[str]:
     return words
 
 
-def reveal_on_insight(week: int, message: str, rows: list[dict[str, Any]] | None) -> bool:
-    """Weeks 1 and 2 reveal when the typed text names the hidden place. Later weeks do not."""
-    return int(week) <= 2 and insight_matches(message, rows)
+def _plain(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "").strip().lower())
+
+
+def _is_plain_question(week: int, message: str) -> bool:
+    """Example prompts and questions do not count as the week's finding."""
+    raw = str(message or "").strip()
+    if not raw:
+        return True
+    folded = _plain(raw).rstrip("?.!")
+    prompts = {_plain(prompt).rstrip("?.!") for prompt in example_prompts(week)}
+    if folded in prompts:
+        return True
+    return raw.endswith("?")
+
+
+def _signed_numbers(text: str) -> list[float]:
+    cleaned = re.sub(r"(?<=\d),(?=\d{3}\b)", "", str(text or ""))
+    return [float(match.group(1)) for match in re.finditer(r"(?<![A-Za-z0-9.])(-?\d+(?:\.\d+)?)", cleaned)]
+
+
+def _near_figure(text: str, value: float) -> bool:
+    """True when a written number is inside the fidelity tolerance of value, sign included."""
+    target = float(value)
+    for found in _signed_numbers(text):
+        if matches_allowed(found, {target}):
+            return True
+        if (found < 0) == (target < 0) and abs(round(found, 1) - round(target, 1)) <= 0.05:
+            return True
+    return False
+
+
+def _names_factor(text: str, item: dict[str, Any]) -> bool:
+    label = _plain(item.get("label") or "")
+    if label and label in text:
+        return True
+    short = str(item.get("attribute") or "").removeprefix("pct_").replace("_", " ")
+    if len(short) >= 4 and re.search(rf"\b{re.escape(short)}\b", text):
+        return True
+    tokens = [
+        part for part in re.split(r"[^a-z0-9]+", label)
+        if part.isdigit() or len(part) >= 5
+    ]
+    return bool(tokens) and any(re.search(rf"\b{re.escape(part)}\b", text) for part in tokens)
+
+
+def _direction_claim(text: str) -> str:
+    negative = re.search(
+        r"\b(negative|inverse|opposite)\b|one rises|other falls|rises as the other falls",
+        text,
+    )
+    positive = re.search(r"\bpositive\b|both rise|rise together|move together", text)
+    if negative and positive:
+        return "mixed"
+    if negative:
+        return "negative"
+    if positive:
+        return "positive"
+    return ""
+
+
+def _strength_claim(text: str) -> str:
+    found = [
+        bucket for bucket, pattern in (
+            ("low", r"\b(low|weak)\b"),
+            ("moderate", r"\bmoderate\b"),
+            ("strong", r"\bstrong\b"),
+        )
+        if re.search(pattern, text)
+    ]
+    if len(found) == 1:
+        return found[0]
+    if len(found) > 1:
+        return "mixed"
+    return ""
+
+
+def _association_scope(state: str) -> str:
+    chosen = str(state or "").strip().upper()
+    if chosen in {"", "ALL", "US", "ALL US"}:
+        return ""
+    return chosen
+
+
+def _week_three_matches(message: str, rows: list[dict[str, Any]] | None, state: str) -> bool:
+    """The strongest association for this scope: the factor plus its sign, bucket, or correlation."""
+    from care_ops_agent.public.analysis import attribute_effects, correlation_strength
+
+    text = _plain(message)
+    if _is_plain_question(3, message):
+        return False
+    effects = attribute_effects(list(rows or []), state=_association_scope(state))
+    if not effects:
+        return False
+    lead = effects[0]
+    if not _names_factor(text, lead):
+        return False
+    correlation = float(lead["correlation"])
+    expected_direction = "negative" if correlation < 0 else "positive" if correlation > 0 else ""
+    direction = _direction_claim(text)
+    if direction == "mixed" or (direction and direction != expected_direction):
+        return False
+    bucket = str(lead.get("strength") or correlation_strength(correlation))
+    strength = _strength_claim(text)
+    if strength == "mixed" or (strength and strength != bucket):
+        return False
+    decimal_claims = [number for number in _signed_numbers(text) if abs(number) <= 1.5]
+    if decimal_claims and not any(_near_figure(str(number), correlation) for number in decimal_claims):
+        return False
+    return bool(direction or strength or decimal_claims)
+
+
+def _extract_counts(rows: list[dict[str, Any]] | None) -> tuple[int, int]:
+    centers = [row for row in (rows or []) if row.get("gap_pp") is not None]
+    states = {str(row.get("state") or "").strip() for row in centers if str(row.get("state") or "").strip()}
+    return len(centers), len(states)
+
+
+def _link_claim(text: str) -> str:
+    if re.search(r"\b(not linked|not published|unlinked|isn'?t linked|is not linked)\b", text):
+        return "unlinked"
+    if re.search(r"\b(is linked|are linked|gets linked|chart is linked|dashboard is linked)\b", text):
+        return "linked"
+    if re.search(r"\bpublished\b", text) and re.search(r"\b(tableau|chart|dashboard)\b", text):
+        return "linked"
+    return ""
+
+
+def _count_near_word(text: str, value: int, words: str) -> bool:
+    if value < 0 or not re.search(words, text):
+        return False
+    return _near_figure(text, value)
+
+
+def _wrong_extract_count(text: str, centers: int, states: int) -> bool:
+    if not re.search(r"\b(centers?|states?|rows?|extract)\b", text):
+        return False
+    numbers = [number for number in _signed_numbers(text) if abs(number) >= 1]
+    if not numbers:
+        return False
+    allowed = {centers, states}
+    return any(not any(_near_figure(str(number), allowed_value) for allowed_value in allowed) for number in numbers)
+
+
+def _week_four_matches(message: str, rows: list[dict[str, Any]] | None) -> bool:
+    """The extract's center and state counts, and whether the Tableau chart is linked."""
+    from care_ops_agent.public.integrations import configured_tableau_url
+
+    text = _plain(message)
+    if _is_plain_question(4, message):
+        return False
+    linked = bool(configured_tableau_url())
+    expected = "linked" if linked else "unlinked"
+    claim = _link_claim(text)
+    if claim and claim != expected:
+        return False
+    centers, states = _extract_counts(rows)
+    if _wrong_extract_count(text, centers, states):
+        return False
+    mentions_chart = re.search(r"\b(tableau|chart|dashboard|extract|download|viz)\b", text)
+    if claim == expected and mentions_chart:
+        return True
+    if re.search(r"row per center", text) and re.search(r"row per state", text):
+        return True
+    if _count_near_word(text, centers, r"\b(centers?|rows?|extract)\b"):
+        return True
+    return _count_near_word(text, states, r"\b(states?|rows?|extract)\b")
+
+
+def _task_count_claim(text: str, count: int) -> str:
+    """'match', 'wrong', or '' when the text does not cite a task count."""
+    if not re.search(r"\b(tasks?|resolve|closes?|close-?out)\b", text):
+        return ""
+    if count == 0 and re.search(r"\b(no|zero|none)\b", text):
+        return "match"
+    numbers = [number for number in _signed_numbers(text) if abs(number) >= 1 or number == 0]
+    if not numbers:
+        return ""
+    if any(_near_figure(str(number), count) for number in numbers):
+        return "match"
+    return "wrong"
+
+
+def _owner_left_alone(text: str) -> bool:
+    return bool(re.search(r"\bowners?\b", text) and re.search(
+        r"\b(alone|untouched|not touched|stays|unchanged|left)\b",
+        text,
+    ))
+
+
+def _week_five_matches(message: str, open_tasks: int | None) -> bool:
+    """The visit's task count, or the conclusion that the owner's list stays."""
+    text = _plain(message)
+    if _is_plain_question(5, message):
+        return False
+    count = 0 if open_tasks is None else int(open_tasks)
+    claim = _task_count_claim(text, count)
+    if claim == "wrong":
+        return False
+    if claim == "match":
+        return True
+    return _owner_left_alone(text)
+
+
+def reveal_on_insight(
+    week: int,
+    message: str,
+    rows: list[dict[str, Any]] | None,
+    *,
+    state: str = "",
+    open_tasks: int | None = None,
+) -> bool:
+    """A typed answer that names this week's finding counts as Show me.
+
+    Weeks 1 and 2 name the furthest-behind place or its gap. Week 3 names the
+    strongest association for the selected state. Weeks 4 and 5 name that
+    week's counts or its conclusion. A question or a wrong claim does not.
+    """
+    number = int(week)
+    if number <= 2:
+        return insight_matches(message, rows)
+    if number == 3:
+        return _week_three_matches(message, rows, state)
+    if number == 4:
+        return _week_four_matches(message, rows)
+    if number == 5:
+        return _week_five_matches(message, open_tasks)
+    return False
 
 
 def insight_matches(message: str, rows: list[dict[str, Any]] | None) -> bool:
@@ -663,7 +888,7 @@ def _week_two_answer(question: str, context: dict[str, Any]) -> str:
 
 
 def _association_answer(context: dict[str, Any]) -> str:
-    from care_ops_agent.public.analysis import CORRELATION_NOTE, correlation_strength
+    from care_ops_agent.public.analysis import correlation_strength
 
     rows = list(context.get("associations") or [])
     if not rows:
@@ -678,7 +903,9 @@ def _association_answer(context: dict[str, Any]) -> str:
     return (
         f"{where}, {lead['label']} has the strongest association with the gap, "
         f"correlation {lead['correlation']} ({strength}) across {lead['centers']} centers. "
-        f"{CORRELATION_NOTE} This is an association, not a cause."
+        "A positive correlation means both rise together. "
+        "A negative correlation means one rises as the other falls. "
+        "This is an association, not a cause."
     )
 
 

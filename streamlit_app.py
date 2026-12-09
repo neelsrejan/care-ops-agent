@@ -1449,12 +1449,28 @@ def _take_week1_message(
     _remember_week1(view, text, shown=reveal, table_rows=table_rows, state=state, search=search)
 
 
+def _visit_open_tasks() -> int:
+    visit = str(st.session_state.visit_id)
+    return sum(
+        1
+        for item in st.session_state.opened
+        if str(item.get("session_id") or "") == visit
+    )
+
+
 def _store_talk(view: dict, week: int, question: str, *, shown: bool, table_rows=None, state: str = "", search: str = "") -> None:
     text = str(question or "").strip()
     if not text:
         return
-    reveal = shown or reveal_on_insight(week, text, view.get("rows"))
-    if reveal and not shown:
+    reveal = shown or reveal_on_insight(
+        week,
+        text,
+        view.get("rows"),
+        state=state,
+        open_tasks=_visit_open_tasks(),
+    )
+    opened_now = reveal and not shown
+    if opened_now and int(week) != 5:
         st.session_state.shown_week = max(int(st.session_state.shown_week), week)
     result = _week_reply(
         view,
@@ -1465,7 +1481,13 @@ def _store_talk(view: dict, week: int, question: str, *, shown: bool, table_rows
         state=state,
         search=search,
     )
+    if opened_now and int(week) in {3, 4}:
+        body = str(result.get("text") or "")
+        if body and not body.lower().startswith("yes"):
+            result = {**result, "text": f"Yes. {body}"}
     st.session_state.last_reply = {"week": week, "user_text": text, "shown": reveal, **result}
+    if opened_now and int(week) == 5:
+        _return_to_week_one()
 
 
 def _render_week1_talk(

@@ -757,3 +757,138 @@ def test_week_3_state_selector_recomputes_the_correlation_table():
     assert set(table["state"]) == {"CA"}
     assert table.iloc[0]["label"] == "Medicaid"
     assert table.iloc[0]["strength"] == "strong"
+
+
+def _locked_week(week, rows, opened):
+    import streamlit as st
+    import streamlit_app as app
+
+    view = {
+        "direction": "lower_better",
+        "note": {"text": "Numeric note.", "fidelity": {"ok": True}, "backend": "deterministic"},
+        "rows": rows,
+        "summary": {
+            "n_entities": len(rows),
+            "n_with_rate": len(rows),
+            "n_worse": len(rows),
+            "threshold_pp": 5,
+            "comparator": 0.3,
+            "pooled_numerator": 100,
+            "pooled_denominator": 400,
+            "direction": "lower_better",
+        },
+        "definition": {
+            "measure_label": "Diabetes poor control",
+            "source_label": "HRSA UDS health centers",
+            "year": 2025,
+        },
+        "source": {},
+    }
+    app._load_view = lambda: (view, None)
+    app._init_state()
+    st.session_state.visit_id = "visit"
+    if not st.session_state.get("_test_boot"):
+        st.session_state.week = int(week)
+        st.session_state.shown_week = int(week) - 1
+        st.session_state.opened = list(opened or [])
+        st.session_state._test_boot = 1
+    app._render_weeks()
+
+
+def _association_page_rows():
+    rows = []
+    for index in range(8):
+        gap = 4.0 + index
+        rows.append({
+            "entity_name": f"Texas {index}",
+            "entity_id": f"t{index}",
+            "state": "TX",
+            "gap_pp": gap,
+            "rate": 0.4,
+            "numerator": 20,
+            "denominator": 50,
+            "worse": True,
+            "status": "",
+            "attributes": {"pct_uninsured": float(gap), "pct_medicaid": 15.0},
+        })
+        rows.append({
+            "entity_name": f"California {index}",
+            "entity_id": f"c{index}",
+            "state": "CA",
+            "gap_pp": gap,
+            "rate": 0.4,
+            "numerator": 20,
+            "denominator": 50,
+            "worse": True,
+            "status": "",
+            "attributes": {"pct_uninsured": 15.0, "pct_medicaid": 30.0 - gap},
+        })
+    return rows
+
+
+def _next_button(app, label: str):
+    return next(item for item in app.button if item.label == label)
+
+
+def test_typed_findings_unlock_weeks_3_to_5(monkeypatch):
+    """A close typed finding is Show me. A wrong claim or a question leaves Next locked."""
+    from streamlit.testing.v1 import AppTest
+
+    from care_ops_agent.public.analysis import attribute_effects
+
+    monkeypatch.delenv("TABLEAU_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    rows = _association_page_rows()
+    lead = attribute_effects(rows)[0]
+    sign = "negative" if lead["correlation"] < 0 else "positive"
+    matched = f"{lead['label']} is a {lead['strength']} {sign} association"
+    wrong = f"{lead['label']} is a low {'positive' if sign == 'negative' else 'negative'} association"
+
+    app = _run(AppTest.from_function(_locked_week, default_timeout=30, args=(3, rows, [])))
+    assert _next_button(app, "Next: Open Tableau").disabled
+    app = _ask(app, "Which attribute is most associated with the gap?")
+    assert app.session_state["shown_week"] == 2
+    assert _next_button(app, "Next: Open Tableau").disabled
+    app = _ask(app, wrong)
+    assert app.session_state["shown_week"] == 2
+    assert _next_button(app, "Next: Open Tableau").disabled
+    app = _ask(app, matched)
+    assert app.session_state["shown_week"] >= 3
+    assert not _next_button(app, "Next: Open Tableau").disabled
+    assert "Yes." in _visible(app)
+    assert lead["label"] in _visible(app)
+    assert 'data-week="3"' in _scroll_srcdocs(app)[0]
+
+    app = _run(AppTest.from_function(_locked_week, default_timeout=30, args=(4, rows, [])))
+    assert _next_button(app, "Next: Close out").disabled
+    app = _ask(app, "Is a Tableau Public chart linked?")
+    assert app.session_state["shown_week"] == 3
+    assert _next_button(app, "Next: Close out").disabled
+    app = _ask(app, "A Tableau Public chart is linked.")
+    assert app.session_state["shown_week"] == 3
+    assert _next_button(app, "Next: Close out").disabled
+    app = _ask(app, "A Tableau Public chart is not linked.")
+    assert app.session_state["shown_week"] >= 4
+    assert not _next_button(app, "Next: Close out").disabled
+    assert "Yes." in _visible(app)
+    assert 'data-week="4"' in _scroll_srcdocs(app)[0]
+
+    opened = [
+        {"system": "asana", "session_id": "visit"},
+        {"system": "salesforce", "session_id": "visit"},
+    ]
+    app = _run(AppTest.from_function(_locked_week, default_timeout=30, args=(5, rows, opened)))
+    show = _next_button(app, "Show me the close-out")
+    assert not show.disabled
+    app = _ask(app, "What should we close?")
+    assert app.session_state["week"] == 5
+    assert app.session_state["shown_week"] == 4
+    assert not _next_button(app, "Show me the close-out").disabled
+    app = _ask(app, "Resolve closes 9 tasks from this visit.")
+    assert app.session_state["week"] == 5
+    assert app.session_state["shown_week"] == 4
+    app = _ask(app, "Resolve closes 2 tasks from this visit.")
+    assert app.session_state["week"] == 1
+    assert "Close-out" in _visible(app)
+    assert not _next_button(app, "Next: Rank patients").disabled
+    assert 'data-week="1"' in _scroll_srcdocs(app)[0]

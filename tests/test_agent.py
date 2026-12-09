@@ -1476,3 +1476,58 @@ def test_week_3_selected_state_is_the_only_association_context(monkeypatch):
     assert "scope=US" in seen["user"]
     assert "scope=CA" not in seen["user"]
     assert national["text"].startswith("Across the US")
+
+
+def _association_rows():
+    rows = []
+    for index in range(8):
+        gap = 4.0 + index
+        rows.append({
+            "entity_name": f"Texas {index}",
+            "state": "TX",
+            "gap_pp": gap,
+            "rate": 0.4,
+            "numerator": 20,
+            "denominator": 50,
+            "attributes": {"pct_uninsured": float(gap), "pct_medicaid": 15.0},
+        })
+        rows.append({
+            "entity_name": f"California {index}",
+            "state": "CA",
+            "gap_pp": gap,
+            "rate": 0.4,
+            "numerator": 20,
+            "denominator": 50,
+            "attributes": {"pct_uninsured": 15.0, "pct_medicaid": 30.0 - gap},
+        })
+    return rows
+
+
+def test_weeks_3_to_5_typed_answers_match_only_that_weeks_finding(monkeypatch):
+    """A close finding unlocks. A question or a wrong claim does not."""
+    from care_ops_agent.public.analysis import attribute_effects
+
+    monkeypatch.delenv("TABLEAU_PUBLIC_URL", raising=False)
+    rows = _association_rows()
+    lead = attribute_effects(rows, state="CA")[0]
+    sign = "negative" if lead["correlation"] < 0 else "positive"
+    matched = f"{lead['label']} is a {lead['strength']} {sign} association"
+    assert reveal_on_insight(3, matched, rows, state="CA")
+    assert reveal_on_insight(3, f"{lead['label']} correlation is {lead['correlation']}", rows, state="CA")
+    assert not reveal_on_insight(3, f"{lead['label']} is a low positive association", rows, state="CA")
+    assert not reveal_on_insight(3, "Rural sites are a strong positive association", rows, state="CA")
+    assert not reveal_on_insight(3, "Which attribute is most associated with the gap?", rows, state="CA")
+    assert not reveal_on_insight(3, matched, rows, state="TX")
+    assert not reveal_on_insight(3, "BRISTOL BAY BOROUGH is the one to file", rows)
+
+    assert reveal_on_insight(4, "A Tableau Public chart is not linked.", rows)
+    assert reveal_on_insight(4, "The extract has 16 center rows.", rows)
+    assert not reveal_on_insight(4, "A Tableau Public chart is linked.", rows)
+    assert not reveal_on_insight(4, "The extract has 3 center rows.", rows)
+    assert not reveal_on_insight(4, "Is a Tableau Public chart linked?", rows)
+
+    assert reveal_on_insight(5, "Resolve closes 2 tasks from this visit.", rows, open_tasks=2)
+    assert reveal_on_insight(5, "The owner's list stays as it is.", rows, open_tasks=2)
+    assert not reveal_on_insight(5, "Resolve closes 9 tasks from this visit.", rows, open_tasks=2)
+    assert not reveal_on_insight(5, "What should we close?", rows, open_tasks=2)
+    assert not reveal_on_insight(5, "Were the owner's records touched?", rows, open_tasks=2)

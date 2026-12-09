@@ -197,6 +197,9 @@ def _apply(prompt: Prompt) -> None:
         st.session_state.measure_id = measure_for(DEFAULT_FOCUS, DEFAULT_SOURCE)
         st.session_state.last_reply = {}
         st.session_state.shown_week = 0
+        st.session_state.week = 1
+        st.session_state.action_notes = {}
+        st.session_state.scroll_token = int(st.session_state.get("scroll_token") or 0) + 1
     if prompt.focus_id:
         st.session_state.focus_id = prompt.focus_id
         source_id = prompt.source_id or st.session_state.source_id
@@ -1205,7 +1208,6 @@ def _render_patient_week(view: dict) -> None:
             file_name="care_gap_review.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
-    st.write("Salesforce is connected." if salesforce_ready() else "Salesforce is not connected, so no task was created.")
     board = _asana_board_url()
     if board:
         st.link_button("Open the Asana board", board)
@@ -1581,18 +1583,61 @@ def _render_week_one() -> None:
         st.rerun()
 
 
+def _sync_scroll_key(week: int) -> None:
+    """Change the frame key when the week changes, so the scroll script runs again."""
+    if st.session_state.get("scroll_week") != int(week):
+        st.session_state.scroll_week = int(week)
+        st.session_state.scroll_token = int(st.session_state.get("scroll_token") or 0) + 1
+
+
+def _forget_notes_on_week_change(week: int) -> None:
+    """A task note belongs to the week where the button was clicked."""
+    if int(st.session_state.get("note_week") or 0) != int(week):
+        st.session_state.action_notes = {}
+        st.session_state.note_week = int(week)
+
+
 def _scroll_to_top(week: int) -> None:
-    """A new week mounts a new frame, and that frame scrolls the parent to the top."""
+    """Scroll every parent container. Streamlit moves an inner scroller, not the window."""
+    token = int(st.session_state.get("scroll_token") or 0)
     st.components.v1.html(
-        (
-            f'<div id="week-scroll" data-week="{int(week)}"></div>'
-            "<script>"
-            "var parentWindow = window.parent;"
-            "parentWindow.scrollTo(0, 0);"
-            "var main = parentWindow.document.querySelector('section.main');"
-            "if (main) main.scrollTop = 0;"
-            "</script>"
-        ),
+        f"""
+<div id="week-scroll" data-week="{int(week)}" data-token="{token}"></div>
+<script>
+(function () {{
+  function scrollAll() {{
+    var windows = [];
+    try {{ windows.push(window.parent); }} catch (err) {{}}
+    try {{ windows.push(window.top); }} catch (err) {{}}
+    windows.forEach(function (win) {{
+      if (!win) return;
+      try {{ win.scrollTo(0, 0); }} catch (err) {{}}
+      var doc = null;
+      try {{ doc = win.document; }} catch (err) {{}}
+      if (!doc) return;
+      try {{ if (doc.documentElement) doc.documentElement.scrollTop = 0; }} catch (err) {{}}
+      try {{ if (doc.body) doc.body.scrollTop = 0; }} catch (err) {{}}
+      [
+        '[data-testid="stMain"]',
+        '[data-testid="stAppViewContainer"]',
+        "section.main",
+        ".main"
+      ].forEach(function (selector) {{
+        var nodes = [];
+        try {{ nodes = doc.querySelectorAll(selector); }} catch (err) {{ return; }}
+        for (var i = 0; i < nodes.length; i++) {{
+          try {{ nodes[i].scrollTop = 0; }} catch (err) {{}}
+        }}
+      }});
+    }});
+  }}
+  scrollAll();
+  [50, 250, 600, 1200].forEach(function (delay) {{
+    setTimeout(scrollAll, delay);
+  }});
+}})();
+</script>
+""",
         height=0,
         width=0,
     )
@@ -1600,11 +1645,15 @@ def _scroll_to_top(week: int) -> None:
 
 def _render_weeks() -> None:
     if st.session_state.finished:
+        _sync_scroll_key(0)
+        _forget_notes_on_week_change(0)
         _scroll_to_top(0)
         _render_finish()
         return
     week = min(max(int(st.session_state.week), 1), 5)
     st.session_state.week = week
+    _sync_scroll_key(week)
+    _forget_notes_on_week_change(week)
     _scroll_to_top(week)
     if week == 1:
         _render_week_one()

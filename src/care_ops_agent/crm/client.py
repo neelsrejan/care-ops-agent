@@ -15,6 +15,24 @@ from typing import Any
 from care_ops_agent.crm.mock import export_salesforce_csv
 
 LOGIN_URL = "https://login.salesforce.com"
+AUTH_PASSWORD = "password"
+AUTH_CLIENT_CREDENTIALS = "client_credentials"
+_AUTH_FLOWS = frozenset({AUTH_PASSWORD, AUTH_CLIENT_CREDENTIALS})
+
+
+def salesforce_auth_flow() -> str:
+    """password is the default. client_credentials is for an External Client App."""
+    raw = os.environ.get("SF_AUTH_FLOW", "").strip().lower()
+    if raw in {"", AUTH_PASSWORD}:
+        return AUTH_PASSWORD
+    return raw
+
+
+def salesforce_required_names() -> tuple[str, ...]:
+    """Env names the selected flow needs, besides SALESFORCE_BACKEND=live."""
+    if salesforce_auth_flow() == AUTH_CLIENT_CREDENTIALS:
+        return ("SF_LOGIN_URL", "SF_CLIENT_ID", "SF_CLIENT_SECRET")
+    return ("SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN", "SF_CLIENT_ID", "SF_CLIENT_SECRET")
 
 
 class SalesforceNotConfigured(RuntimeError):
@@ -35,21 +53,36 @@ class OfflineSalesforceClient:
 
 
 class LiveSalesforceClient:
-    """OAuth password grant against a Developer Edition org. Not used unless configured."""
+    """OAuth login against a Developer Edition org. Not used unless configured.
+
+    password is the username-password grant. client_credentials is the
+    External Client App grant and sends only the client id and secret.
+    """
 
     def __init__(self, username: str, password: str, security_token: str,
-                 client_id: str, client_secret: str, login_url: str = LOGIN_URL, transport: Any = None):
-        missing = [
-            name for name, value in (
+                 client_id: str, client_secret: str, login_url: str = LOGIN_URL, transport: Any = None,
+                 auth_flow: str = AUTH_PASSWORD):
+        flow = str(auth_flow or AUTH_PASSWORD).strip().lower()
+        if flow not in _AUTH_FLOWS:
+            raise SalesforceNotConfigured("SF_AUTH_FLOW must be password or client_credentials")
+        if flow == AUTH_CLIENT_CREDENTIALS:
+            checked = (
+                ("SF_LOGIN_URL", login_url),
+                ("SF_CLIENT_ID", client_id),
+                ("SF_CLIENT_SECRET", client_secret),
+            )
+        else:
+            checked = (
                 ("SF_USERNAME", username),
                 ("SF_PASSWORD", password),
                 ("SF_SECURITY_TOKEN", security_token),
                 ("SF_CLIENT_ID", client_id),
                 ("SF_CLIENT_SECRET", client_secret),
-            ) if not value
-        ]
+            )
+        missing = [name for name, value in checked if not value]
         if missing:
             raise SalesforceNotConfigured("missing " + ", ".join(missing))
+        self.auth_flow = flow
         self.username = username
         self.password = password
         self.security_token = security_token
@@ -80,17 +113,26 @@ class LiveSalesforceClient:
             return {}
         return response.json()
 
+    def _token_form(self) -> dict[str, str]:
+        if self.auth_flow == AUTH_CLIENT_CREDENTIALS:
+            return {
+                "grant_type": "client_credentials",
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+            }
+        return {
+            "grant_type": "password",
+            "client_id": self.client_id,
+            "client_secret": self.client_secret,
+            "username": self.username,
+            "password": self.password + self.security_token,
+        }
+
     def login(self) -> dict[str, str]:
         body = self._send(
             "POST",
             f"{self.login_url}/services/oauth2/token",
-            data={
-                "grant_type": "password",
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-                "username": self.username,
-                "password": self.password + self.security_token,
-            },
+            data=self._token_form(),
         )
         self.instance_url = body["instance_url"]
         self._access_token = body["access_token"]
@@ -153,17 +195,29 @@ class LiveSalesforceClient:
         return {"id": record_id, "completed": True}
 
 
-def salesforce_client_from_env(crm: dict[str, list[dict[str, Any]]]) -> OfflineSalesforceClient | LiveSalesforceClient:
-    backend = os.environ.get("SALESFORCE_BACKEND", "offline").strip().lower()
-    if backend in {"", "offline", "fake", "local"}:
-        return OfflineSalesforceClient(crm)
-    if backend != "live":
-        raise SalesforceNotConfigured(f"SALESFORCE_BACKEND must be offline or live, got {backend!r}")
+def live_client_from_env() -> LiveSalesforceClient:
+    """The live client for the flow named by SF_AUTH_FLOW."""
+    flow = salesforce_auth_flow()
+    if flow not in _AUTH_FLOWS:
+        raise SalesforceNotConfigured("SF_AUTH_FLOW must be password or client_credentials")
+    login_url = os.environ.get("SF_LOGIN_URL", "").strip()
+    if flow == AUTH_PASSWORD and not login_url:
+        login_url = LOGIN_URL
     return LiveSalesforceClient(
         username=os.environ.get("SF_USERNAME", "").strip(),
         password=os.environ.get("SF_PASSWORD", "").strip(),
         security_token=os.environ.get("SF_SECURITY_TOKEN", "").strip(),
         client_id=os.environ.get("SF_CLIENT_ID", "").strip(),
         client_secret=os.environ.get("SF_CLIENT_SECRET", "").strip(),
-        login_url=os.environ.get("SF_LOGIN_URL", LOGIN_URL).strip() or LOGIN_URL,
+        login_url=login_url,
+        auth_flow=flow,
     )
+
+
+def salesforce_client_from_env(crm: dict[str, list[dict[str, Any]]]) -> OfflineSalesforceClient | LiveSalesforceClient:
+    backend = os.environ.get("SALESFORCE_BACKEND", "offline").strip().lower()
+    if backend in {"", "offline", "fake", "local"}:
+        return OfflineSalesforceClient(crm)
+    if backend != "live":
+        raise SalesforceNotConfigured(f"SALESFORCE_BACKEND must be offline or live, got {backend!r}")
+    return live_client_from_env()

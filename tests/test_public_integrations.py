@@ -16,7 +16,7 @@ from care_ops_agent.sim.network import load_scenario
 def test_hosted_tools_are_required(monkeypatch):
     for name in (
         "ASANA_BACKEND", "ASANA_ACCESS_TOKEN", "ASANA_WORKSPACE_GID",
-        "SALESFORCE_BACKEND", "SF_CLIENT_ID", "SF_CLIENT_SECRET", "SF_USERNAME",
+        "SALESFORCE_BACKEND", "SF_AUTH_FLOW", "SF_CLIENT_ID", "SF_CLIENT_SECRET", "SF_USERNAME",
         "SF_PASSWORD", "SF_SECURITY_TOKEN", "TABLEAU_PUBLIC_URL",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -28,6 +28,8 @@ def test_hosted_tools_are_required(monkeypatch):
     message = credential_message()
     assert "ASANA_ACCESS_TOKEN" in message
     assert "SF_PASSWORD" in message
+    assert "Password mode" in rows["Salesforce"]["detail"]
+    assert "client_credentials" in rows["Salesforce"]["detail"]
     assert "TABLEAU_PUBLIC_URL" in message
     assert "not optional" not in message.lower()
     assert "required" in message.lower()

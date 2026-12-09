@@ -915,16 +915,9 @@ def _add_asana(title: str) -> str:
 
 
 def _salesforce_client():
-    from care_ops_agent.crm.client import LOGIN_URL, LiveSalesforceClient
+    from care_ops_agent.crm.client import live_client_from_env
 
-    return LiveSalesforceClient(
-        username=os.environ["SF_USERNAME"].strip(),
-        password=os.environ["SF_PASSWORD"].strip(),
-        security_token=os.environ["SF_SECURITY_TOKEN"].strip(),
-        client_id=os.environ["SF_CLIENT_ID"].strip(),
-        client_secret=os.environ["SF_CLIENT_SECRET"].strip(),
-        login_url=os.environ.get("SF_LOGIN_URL", LOGIN_URL).strip() or LOGIN_URL,
-    )
+    return live_client_from_env()
 
 
 def _asana_board_url() -> str:

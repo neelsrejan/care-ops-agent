@@ -16,6 +16,8 @@ from care_ops_agent.public.dsn import redact
 ASANA_VARS = ("ASANA_BACKEND", "ASANA_ACCESS_TOKEN", "ASANA_WORKSPACE_GID")
 SALESFORCE_VARS = (
     "SALESFORCE_BACKEND",
+    "SF_AUTH_FLOW",
+    "SF_LOGIN_URL",
     "SF_CLIENT_ID",
     "SF_CLIENT_SECRET",
     "SF_USERNAME",
@@ -48,10 +50,7 @@ def credential_gaps() -> dict[str, list[str]]:
     asana = _missing(("ASANA_ACCESS_TOKEN", "ASANA_WORKSPACE_GID"), live_flag="ASANA_BACKEND")
     if asana:
         gaps["Asana"] = asana
-    salesforce = _missing(
-        ("SF_CLIENT_ID", "SF_CLIENT_SECRET", "SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN"),
-        live_flag="SALESFORCE_BACKEND",
-    )
+    salesforce = _salesforce_missing()
     if salesforce:
         gaps["Salesforce"] = salesforce
     tableau = _tableau_problem()
@@ -149,25 +148,27 @@ def asana_status(visit_id: str = "") -> dict[str, Any]:
     return status
 
 
+def _salesforce_missing() -> list[str]:
+    from care_ops_agent.crm.client import (
+        AUTH_CLIENT_CREDENTIALS,
+        AUTH_PASSWORD,
+        salesforce_auth_flow,
+        salesforce_required_names,
+    )
+
+    if salesforce_auth_flow() not in {AUTH_PASSWORD, AUTH_CLIENT_CREDENTIALS}:
+        return ["SF_AUTH_FLOW"]
+    return _missing(salesforce_required_names(), live_flag="SALESFORCE_BACKEND")
+
+
 def salesforce_status() -> dict[str, Any]:
     """Log in and count Account rows. Does not write."""
-    missing = _missing(
-        ("SF_CLIENT_ID", "SF_CLIENT_SECRET", "SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN"),
-        live_flag="SALESFORCE_BACKEND",
-    )
+    missing = _salesforce_missing()
     if missing:
         raise PortfolioNotConfigured(credential_message({"Salesforce": missing}))
-    from care_ops_agent.crm.client import LiveSalesforceClient
+    from care_ops_agent.crm.client import live_client_from_env
 
-    client = LiveSalesforceClient(
-        username=os.environ["SF_USERNAME"].strip(),
-        password=os.environ["SF_PASSWORD"].strip(),
-        security_token=os.environ["SF_SECURITY_TOKEN"].strip(),
-        client_id=os.environ["SF_CLIENT_ID"].strip(),
-        client_secret=os.environ["SF_CLIENT_SECRET"].strip(),
-        login_url=os.environ.get("SF_LOGIN_URL", "https://login.salesforce.com").strip()
-        or "https://login.salesforce.com",
-    )
+    client = live_client_from_env()
     try:
         client.login()
         counted = client.query("SELECT COUNT() FROM Account")

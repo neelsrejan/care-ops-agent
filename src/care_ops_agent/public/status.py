@@ -72,10 +72,13 @@ def checklist() -> list[dict[str, str]]:
             "ready": "no" if "Salesforce" in gaps else "yes",
             "detail": (
                 "REQUIRED, pending owner credentials. Free Developer Edition: "
-                "https://developer.salesforce.com/signup. Set SALESFORCE_BACKEND=live, "
-                "SF_LOGIN_URL, SF_CLIENT_ID, SF_CLIENT_SECRET, SF_USERNAME, SF_PASSWORD, "
-                "and SF_SECURITY_TOKEN. Until those are set, the demo raises and does not invent "
-                "a login. Once set, the demo logs in read-only and reports the org and Account count."
+                "https://developer.salesforce.com/signup. Set SALESFORCE_BACKEND=live. "
+                "Password mode is the default (SF_AUTH_FLOW=password or unset) and also needs "
+                "SF_LOGIN_URL, SF_CLIENT_ID, SF_CLIENT_SECRET, SF_USERNAME, SF_PASSWORD, and "
+                "SF_SECURITY_TOKEN. Client-credentials mode sets SF_AUTH_FLOW=client_credentials "
+                "and needs only SF_LOGIN_URL (the org My Domain URL), SF_CLIENT_ID, and "
+                "SF_CLIENT_SECRET. Until the mode's variables are set, the demo raises and does not "
+                "invent a login. Once set, the demo logs in read-only and reports the org and Account count."
             ),
         },
         {

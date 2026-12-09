@@ -106,7 +106,21 @@ def asana_ready() -> bool:
 
 
 def salesforce_ready() -> bool:
-    names = ("SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN", "SF_CLIENT_ID", "SF_CLIENT_SECRET")
-    return os.environ.get("SALESFORCE_BACKEND", "").strip().lower() == "live" and all(
-        os.environ.get(name, "").strip() for name in names
-    )
+    """True when the selected Salesforce login has its variables.
+
+    password needs the username, password, and security token.
+    client_credentials needs SALESFORCE_BACKEND=live, SF_LOGIN_URL, SF_CLIENT_ID,
+    and SF_CLIENT_SECRET.
+    """
+    from care_ops_agent.crm.client import AUTH_CLIENT_CREDENTIALS, AUTH_PASSWORD, salesforce_auth_flow
+
+    if os.environ.get("SALESFORCE_BACKEND", "").strip().lower() != "live":
+        return False
+    flow = salesforce_auth_flow()
+    if flow == AUTH_CLIENT_CREDENTIALS:
+        names = ("SF_LOGIN_URL", "SF_CLIENT_ID", "SF_CLIENT_SECRET")
+    elif flow == AUTH_PASSWORD:
+        names = ("SF_USERNAME", "SF_PASSWORD", "SF_SECURITY_TOKEN", "SF_CLIENT_ID", "SF_CLIENT_SECRET")
+    else:
+        return False
+    return all(os.environ.get(name, "").strip() for name in names)

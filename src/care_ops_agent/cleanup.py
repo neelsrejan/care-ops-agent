@@ -87,17 +87,9 @@ def run_cleanup(today: date | None = None) -> str:
     else:
         lines.append("Asana is not connected. Nothing was closed.")
     if salesforce_ready():
-        from care_ops_agent.crm.client import LiveSalesforceClient
+        from care_ops_agent.crm.client import live_client_from_env
 
-        client = LiveSalesforceClient(
-            username=os.environ["SF_USERNAME"].strip(),
-            password=os.environ["SF_PASSWORD"].strip(),
-            security_token=os.environ["SF_SECURITY_TOKEN"].strip(),
-            client_id=os.environ["SF_CLIENT_ID"].strip(),
-            client_secret=os.environ["SF_CLIENT_SECRET"].strip(),
-            login_url=os.environ.get("SF_LOGIN_URL", "https://login.salesforce.com").strip()
-            or "https://login.salesforce.com",
-        )
+        client = live_client_from_env()
         try:
             closed = cleanup_records(
                 _salesforce_records(client),

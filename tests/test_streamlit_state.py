@@ -338,7 +338,8 @@ def test_weeks_2_to_4_show_counts_links_and_the_closeout(monkeypatch, tmp_path):
     assert "Carried forward from week 1" not in week2
     assert "Harbor Clinic" in week2
     assert "largest caseload" in week2
-    assert "Salesforce is connected." in week2
+    assert "Salesforce is connected." not in week2
+    assert "Salesforce is not connected, so no task was created." not in week2
     _assert_no_menus(app)
 
     app = _click(app, "Show me the patient ranking")
@@ -692,16 +693,66 @@ def test_week_change_renders_a_scroll_to_the_top():
         "status": "",
     }]
     app = _run(AppTest.from_function(_script, default_timeout=30, args=(rows,)))
-    assert 'data-week="1"' in _scroll_srcdocs(app)[0]
+    first = _scroll_srcdocs(app)[0]
+    assert 'data-week="1"' in first
+    assert 'data-token="1"' in first
+    for marker in (
+        'data-testid="stMain"',
+        'data-testid="stAppViewContainer"',
+        "section.main",
+        "documentElement",
+        "window.top",
+        "setTimeout(scrollAll, delay)",
+        "50, 250, 600, 1200",
+    ):
+        assert marker in first
     app = _click(app, "Show me the gaps")
     assert 'data-week="1"' in _scroll_srcdocs(app)[0]
+    assert 'data-token="1"' in _scroll_srcdocs(app)[0]
     app = _click(app, "Next: Rank patients")
     assert "Week 2 of 5" in _visible(app)
-    assert 'data-week="2"' in _scroll_srcdocs(app)[0]
-    assert 'data-week="1"' not in _scroll_srcdocs(app)[0]
+    nxt = _scroll_srcdocs(app)[0]
+    assert 'data-week="2"' in nxt
+    assert 'data-week="1"' not in nxt
+    assert 'data-token="2"' in nxt
     app = _click(app, "Back")
     assert "Week 1 of 5" in _visible(app)
     assert 'data-week="1"' in _scroll_srcdocs(app)[0]
+    assert 'data-token="3"' in _scroll_srcdocs(app)[0]
+
+
+def test_salesforce_note_appears_only_after_the_button(monkeypatch):
+    """Arriving at week 2 is quiet. The note follows the button, then a week change clears it."""
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.delenv("SALESFORCE_BACKEND", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    rows = [{
+        "entity_name": "Cedar Clinic",
+        "entity_id": "1",
+        "state": "TX",
+        "gap_pp": 12.5,
+        "rate": 0.4,
+        "numerator": 30,
+        "denominator": 50,
+        "worse": True,
+        "status": "",
+    }]
+    app = _run(AppTest.from_function(_script, default_timeout=30, args=(rows,)))
+    app = _click(app, "Show me the gaps")
+    app = _click(app, "Next: Rank patients")
+    assert "Week 2 of 5" in _visible(app)
+    assert "Salesforce is not connected, so no task was created." not in _visible(app)
+    app = _click(app, "Add a Salesforce task")
+    assert "Salesforce is not connected, so no task was created." in _visible(app)
+    app = _click(app, "Show me the patient ranking")
+    assert "Salesforce is not connected, so no task was created." in _visible(app)
+    app = _click(app, "Next: Compare attributes")
+    assert "Week 3 of 5" in _visible(app)
+    assert "Salesforce is not connected, so no task was created." not in _visible(app)
+    app = _click(app, "Back")
+    assert "Week 2 of 5" in _visible(app)
+    assert "Salesforce is not connected, so no task was created." not in _visible(app)
 
 
 def test_week_3_state_selector_recomputes_the_correlation_table():
